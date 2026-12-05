@@ -380,7 +380,9 @@ class CoverWindow(QWidget):
         font.setPointSize(28)
         self.label.setFont(font)
         QVBoxLayout(self).addWidget(self.label)
-        QShortcut(QKeySequence("Ctrl+Shift+I"), self).activated.connect(cover.verify)
+        shortcut = QShortcut(QKeySequence("Ctrl+Shift+I"), self)
+        shortcut.setAutoRepeat(False)
+        shortcut.activated.connect(cover.verify)
 
     def closeEvent(self, event):
         self.cover.dismiss()
@@ -393,6 +395,7 @@ class Cover:
     def __init__(self, app):
         self.app = app
         self.remaining = store.COVER_SECONDS
+        self.checking = False  # a verify is running (until "Not recognised" has been shown)
         self.message = None  # a status that replaces the countdown text
         self.was_active = False
         self.terminating = False
@@ -431,6 +434,9 @@ class Cover:
         self.app.exit(0)
 
     def verify(self):
+        if self.checking:
+            return
+        self.checking = True
         print("verify", flush=True)
         self.message = "Checking\u2026 look at the camera"
         self.render()
@@ -443,6 +449,7 @@ class Cover:
 
     def clear_message(self):
         self.message = None
+        self.checking = False
         self.render()
 
 

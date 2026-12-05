@@ -1,0 +1,105 @@
+# Full secure mode
+
+## Why
+The owner sometimes has sensitive work open and wants the screen to **stay on** (no idle lock, no sleep) while making
+sure **nobody else reads it**. Today presence-guard only delays KDE's lock; it never locks by itself, and it looks at
+the camera once, just before the idle lock. Someone who walks up and only *reads* the screen is never noticed.
+
+## Behaviour (decided by the owner)
+While **Full secure mode** is on:
+
+| In front of the camera | Result |
+|---|---|
+| Owner (alone or with others), typing or just looking | Nothing. Screen stays on and unlocked. |
+| Nobody | Nothing. Screen stays on and unlocked. |
+| Camera busy (another app holds it, e.g. a call) | Nothing. Never locks. |
+| A stranger, owner absent (2 stranger looks in a row) | **Cover** at once, then lock (below). |
+
+**The screen must never lock because of this mode unless a stranger is there without the owner.** Meta+L still locks
+when the owner chooses to.
+
+**Cover:** a full-screen window on every monitor, hiding everything: *"The owner of this laptop is away. Please step
+back. Locking in 30 s."* with a live countdown. During the 30 s the camera checks back to back:
+- owner seen → cover closes, no password needed;
+- nobody seen (stranger left) → cover closes;
+- still a stranger (or busy) at 0 s → lock;
+- the cover loses focus (Alt+Tab, minimize, Meta, desktop switch, click outside) → lock **immediately**. A cover is
+  an ordinary window, so dismissing it is the only way past it, and only a stranger has a cover in front of them.
+
+**When it checks:**
+- every *N* seconds, N editable in Settings: **default 10 s, min 10 s, max 120 s**;
+- right away when the keyboard/mouse is used after **45 s** without input;
+- never while the screen is locked (Howdy and the lock screen own the camera then).
+
+## Goals / non-goals / anti-goals
+- Goal: stranger sees the screen for at most about N + 3 s (one interval plus one look) before it is covered.
+- Goal: the owner is never locked out by a bad reading: an act needs two stranger looks in a row.
+- Non-goal: hiding the screen from someone standing next to the owner (owner present = fine, as decided).
+- Non-goal: a new service, a tray icon, per-app rules.
+- Anti-goal: locking on "nobody", "busy", a single bad frame, or a camera error. That is the failure that matters most.
+
+## Approaches considered
+1. **Cover + 30 s countdown, lock if the cover is dismissed** (picked by the owner). Keeps the warn-first idea and
+   the content is hidden during the warning.
+2. Lock immediately. Safest, face unlock makes it cheap, but no warning. Not picked.
+3. Small pop-up over visible content (the first idea). Content readable for 30 s; dropped.
+
+Where it runs (builder's call, stated to the owner): a thread in the existing `presence-guard` daemon (`watch()`),
+not a new service. One extra systemd unit buys nothing; settings are already re-read on each use, so the toggle works
+without a restart.
+
+## Design
+**Settings** (`pg/store.py` `DEFAULTS`): `"full_secure": False`, `"secure_interval": 10`. Clamp the interval to
+10–120 when read, so a hand-edited file can't break it.
+
+**Settings page** (`pg/ui.py`): a "Full secure mode" checkbox and a "Check every … s" spin box (10–120). While it is
+on, the "No auto-lock" controls are disabled with a note *"Full secure mode keeps the screen on"*: full secure takes
+over.
+
+**Decision** (`pg/store.py`, pure, unit-tested): `secure_step(state, seen, now)` → `"stay" | "confirm" | "cover" |
+"uncover" | "lock"`, where `state` holds the previous look and the cover start time. Table above, plus: the first
+stranger look → `"confirm"` (look again immediately); second → `"cover"`.
+
+**Loop** (`presence-guard`, a thread started in `watch()`), each round:
+1. Re-read settings. Off, or screen locked → sleep 5 s, continue (close any cover).
+2. `report_activity()` at least every 30 s, so KDE's auto-lock **and** sleep timers never fire (works whatever KDE's
+   timeout is; already used by the `idle` mode).
+3. `look()` and act on `secure_step`. Sleep N s, but wake early on the swayidle resume signal.
+
+**Faster looks:** `look()` loads dlib's models and the face encodings on every call. Cache them in the process (load
+once); the camera still opens only for each 3 s look, so other apps can use it in between.
+
+**45 s trigger:** start a second swayidle in `watch()`: `swayidle timeout 45 true resume 'echo resume'` with stdout
+piped; a reader thread sets a `threading.Event` the loop waits on.
+
+**Cover** (`presence-guard cover`, a new mode in `pg/ui.py` so Qt stays out of the daemon): the daemon starts it as a
+child process and kills it to uncover. It shows a frameless full-screen, stay-on-top window per screen and counts down
+from 30. When the app stops being the active app (`QGuiApplication.applicationStateChanged`), or if it does not become
+active within 2 s of opening (KDE focus-stealing prevention), it calls `Lock()` and exits. The daemon locks at 0 s
+itself if the stranger is still there, so the lock doesn't depend on the cover process.
+
+**Lock:** `screensaver("Lock")` (D-Bus `org.freedesktop.ScreenSaver.Lock`).
+
+**Docs:** README: a fourth item in the intro list, the Settings row, and a Limits line about the camera light.
+
+## Constraints and risks
+- **The IR camera's light is on about 3 s of every N.** At 10 s that's ~30 % of the time: battery and a visible
+  light. That's why N is editable.
+- **The face detector only sees roughly frontal faces.** Someone reading over the owner's shoulder from a steep angle
+  may count as "nobody". Accepted.
+- **KDE on Wayland may not give the cover focus.** Then the 2 s rule locks at once. Still only after a confirmed
+  stranger, so it stays within "lock only for a stranger". Must be checked on the real desktop first.
+- Howdy face model changes (`sudo howdy add`) are picked up after a service restart, because of the cache.
+
+## Approved by the owner (2026-12-05)
+All of the above, including these calls proposed by the builder:
+1. Two stranger looks in a row before the cover; the second look is immediate.
+2. The cover closes if the stranger leaves (nobody seen); it locks at 0 s only if they're still there.
+3. Busy camera while the cover is up still locks at 0 s (a stranger was already confirmed).
+4. If the cover isn't the active window within 2 s, lock at once (verify on the real desktop first).
+5. Full secure mode takes over from "No auto-lock"; those controls are disabled while it's on.
+6. Runs inside the existing daemon; the face model loads once.
+7. Checks pause while the screen is locked.
+
+## Left to the builder
+Exact cover styling, log lines, how the loop sleeps/wakes, test layout (extend `test_store.py`).

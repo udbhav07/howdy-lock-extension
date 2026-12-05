@@ -34,14 +34,19 @@ back. Locking in 30 s."* with a live countdown. During the 30 s the camera check
 
 ## At a glance (mode on)
 
-```mermaid
-flowchart LR
-    W["Screen on, unlocked"] -->|"every N s"| L{"Camera sees"}
-    L -->|"owner, nobody or busy"| W
-    L -->|"stranger twice, no owner"| C["Black cover, 30 s countdown, photos saved"]
-    C -->|"owner seen or Ctrl+Shift+I passes"| W
-    C -->|"stranger leaves"| W
-    C -->|"still there at 30 s, or cover dismissed"| X["Screen locks"]
+```
+Full secure mode ON → screen stays on, camera checks every N s
+├── Owner there (alone or with others) → nothing happens
+├── Nobody there                       → nothing happens
+├── Camera busy (another app)          → nothing happens
+└── Stranger, owner not there (2 looks in a row)
+    └── Black cover + 30 s countdown, 5 photos saved to Strangers
+        ├── Owner seen, or Ctrl+Shift+I passes → cover closes, no password
+        ├── Stranger leaves (nobody twice)     → cover closes
+        ├── Stranger still there at 30 s       → screen locks
+        └── Cover dismissed (Alt+Tab, etc.)
+            ├── Latest look saw owner → cover closes
+            └── Otherwise             → screen locks
 ```
 
 ## Every case, as a flow

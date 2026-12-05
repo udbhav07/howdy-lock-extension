@@ -23,6 +23,7 @@ TYPO_WINDOW = 20      # failures this close before your unlock are labeled "prob
 COVER_SECONDS = 30   # the cover's displayed countdown; the daemon owns the real deadline
 SECURE_INTERVALS = (5, 10, 30, 60, 90, 120)  # seconds between looks in full secure mode
 CONFIRM_LOOKS = 2     # consecutive stranger looks before the cover goes up
+KINDS = ("attempts", "strangers")  # strangers: people seen at the screen, same folder layout
 NAME_FORMAT = "%Y-%m-%d_%H-%M-%S"
 SKIP_SUFFIXES = (".partial", ".deleting")
 
@@ -37,8 +38,8 @@ def data_dir():
     return os.path.join(_xdg("XDG_DATA_HOME", ".local/share"), "presence-guard")
 
 
-def attempts_dir():
-    return os.path.join(data_dir(), "attempts")
+def attempts_dir(kind="attempts"):
+    return os.path.join(data_dir(), kind)
 
 
 def test_dir():
@@ -49,8 +50,9 @@ def settings_file():
     return os.path.join(_xdg("XDG_CONFIG_HOME", ".config"), "presence-guard", "settings.json")
 
 
-def last_seen_file():
-    return os.path.join(_xdg("XDG_STATE_HOME", ".local/state"), "presence-guard", "last_seen")
+def last_seen_file(kind="attempts"):
+    name = "last_seen" if kind == "attempts" else f"last_seen_{kind}"
+    return os.path.join(_xdg("XDG_STATE_HOME", ".local/state"), "presence-guard", name)
 
 
 def _own(path):
@@ -129,9 +131,9 @@ def name_time(name):
         return None
 
 
-def new_attempt(t):
+def new_attempt(t, kind="attempts"):
     """Make an empty `<name>.partial/` for a failure at epoch t; names never collide."""
-    base = os.path.join(private_dir(attempts_dir()), time.strftime(NAME_FORMAT, time.gmtime(t)))
+    base = os.path.join(private_dir(attempts_dir(kind)), time.strftime(NAME_FORMAT, time.gmtime(t)))
     path, n = base, 1
     while os.path.exists(path) or os.path.exists(path + ".partial"):
         n += 1
@@ -148,18 +150,18 @@ def finish_attempt(partial, meta):
     return final
 
 
-def recover_partials(now=None, min_age=60):
+def recover_partials(now=None, min_age=60, kind="attempts"):
     """Finish attempts whose capture was cut short (service killed or restarted), so they aren't lost.
 
     Only partials older than `min_age` seconds: a younger one may still be capturing in another process.
     """
     now = time.time() if now is None else now
     try:
-        names = [n for n in os.listdir(attempts_dir()) if n.endswith(".partial")]
+        names = [n for n in os.listdir(attempts_dir(kind)) if n.endswith(".partial")]
     except OSError:
         return
     for name in names:
-        partial = os.path.join(attempts_dir(), name)
+        partial = os.path.join(attempts_dir(kind), name)
         t = name_time(name[: -len(".partial")])
         if t is None or now - t < min_age:
             continue
@@ -185,10 +187,10 @@ def photo_paths(folder):
     return [os.path.join(folder, f"{n}.jpg") for n in stems]
 
 
-def attempts():
+def attempts(kind="attempts"):
     """Finished attempts, newest first: dicts with name, path, time, meta, photos."""
     try:
-        names = os.listdir(attempts_dir())
+        names = os.listdir(attempts_dir(kind))
     except OSError:
         return []
     out = []
@@ -196,7 +198,7 @@ def attempts():
         t = name_time(name)
         if t is None or name.endswith(SKIP_SUFFIXES):
             continue
-        path = os.path.join(attempts_dir(), name)
+        path = os.path.join(attempts_dir(kind), name)
         meta = read_meta(path) or {}
         out.append({"name": name, "path": path, "time": meta.get("first_failure", t),
                     "meta": meta, "photos": photo_paths(path)})
@@ -205,7 +207,7 @@ def attempts():
 
 def delete_attempt(path):
     """Remove one attempt. Renamed away first, so a concurrent writer can't leave half a folder behind."""
-    if os.path.dirname(os.path.realpath(path)) != os.path.realpath(attempts_dir()):
+    if os.path.dirname(os.path.realpath(path)) not in [os.path.realpath(attempts_dir(k)) for k in KINDS]:
         raise ValueError(f"not an attempt: {path}")
     gone = f"{path}.deleting-{os.getpid()}"
     try:
@@ -243,9 +245,10 @@ def prunable(attempt, now, keep_days):
 def prune(now=None):
     now = time.time() if now is None else now
     keep = settings().get("keep_days") or 0
-    for a in attempts():
-        if prunable(a, now, keep):
-            delete_attempt(a["path"])
+    for kind in KINDS:
+        for a in attempts(kind):
+            if prunable(a, now, keep):
+                delete_attempt(a["path"])
 
 
 def secure_interval(s):
@@ -303,14 +306,14 @@ def secure_step(state, seen, now):
 
 # --- announcing -----------------------------------------------------------------------
 
-def last_seen():
+def last_seen(kind="attempts"):
     """Name of the newest attempt already announced; None (announce everything) if unknown."""
     try:
-        with open(last_seen_file()) as f:
+        with open(last_seen_file(kind)) as f:
             return f.read().strip() or None
     except OSError:
         return None
 
 
-def mark_seen(name):
-    atomic_write(last_seen_file(), name + "\n")
+def mark_seen(name, kind="attempts"):
+    atomic_write(last_seen_file(kind), name + "\n")

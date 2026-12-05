@@ -39,6 +39,39 @@ class StoreTest(unittest.TestCase):
         for d in (store.data_dir(), store.attempts_dir(), path):
             self.assertEqual(stat.S_IMODE(os.stat(d).st_mode), 0o700, d)
 
+    # strangers (a second kind of record, own folder)
+
+    def test_kinds_are_separate(self):
+        a = self.make_attempt(T0)
+        s = store.finish_attempt(store.new_attempt(T0 + 5, "strangers"), {"first_failure": T0 + 5, "photos": 0})
+        self.assertEqual([x["path"] for x in store.attempts()], [a])
+        self.assertEqual([x["path"] for x in store.attempts("strangers")], [s])
+        self.assertEqual(stat.S_IMODE(os.stat(store.attempts_dir("strangers")).st_mode), 0o700)
+
+    def test_delete_stranger(self):
+        s = store.finish_attempt(store.new_attempt(T0, "strangers"), {"first_failure": T0})
+        store.delete_attempt(s)
+        self.assertEqual(store.attempts("strangers"), [])
+        with self.assertRaises(ValueError):
+            store.delete_attempt(os.path.join(store.data_dir(), "test"))
+
+    def test_last_seen_per_kind(self):
+        store.mark_seen("2026-01-01_00-00-00", "strangers")
+        self.assertIsNone(store.last_seen())
+        self.assertEqual(store.last_seen("strangers"), "2026-01-01_00-00-00")
+
+    def test_prune_covers_strangers(self):
+        store.finish_attempt(store.new_attempt(T0, "strangers"), {"first_failure": T0, "last_failure": T0})
+        store.save_settings({"keep_days": 1})
+        store.prune(now=T0 + 2 * 86400)
+        self.assertEqual(store.attempts("strangers"), [])
+
+    def test_recover_partials_keeps_kind(self):
+        store.new_attempt(T0, "strangers")
+        store.recover_partials(now=T0 + 120, kind="strangers")
+        self.assertEqual(len(store.attempts("strangers")), 1)
+        self.assertEqual(store.attempts(), [])
+
     # settings
 
     def test_settings_default_has_photos_off_until_camera_chosen(self):

@@ -146,8 +146,9 @@ piped; a reader thread sets a `threading.Event` the loop waits on.
 **Cover** (`presence-guard cover`, a new mode in `pg/ui.py` so Qt stays out of the daemon): the daemon starts it as a
 child process and kills it to uncover. It shows a frameless full-screen, stay-on-top window per screen and counts down
 from 30. When the app stops being the active app (`QGuiApplication.applicationStateChanged`), or if it does not become
-active within 2 s of opening (KDE focus-stealing prevention), it calls `Lock()` and exits. The daemon locks at 0 s
-itself if the stranger is still there, so the lock doesn't depend on the cover process.
+active within 2 s of opening (KDE focus-stealing prevention), it exits as "dismissed"; the daemon then closes it or
+locks based on the latest look (review D1). The daemon also owns the 30 s deadline, so no lock depends on the cover
+process.
 
 **Stranger record** (review D3): when the cover appears, take the usual 5 RGB photos into a **separate** history,
 shown on its own **Strangers** page (not mixed into Wrong passwords), with its own "N strangers at your screen"

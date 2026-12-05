@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Never lock because of this mode unless the latest look shows a stranger without the owner (or the cover was dismissed and the latest look did not see the owner).
-- Interval setting `secure_interval`: default 10, min 10, max 120 seconds. Out-of-range or non-integer values clamp/fall back.
+- Interval setting `secure_interval`: a dropdown of exactly 5, 10, 30, 60, 90, 120 seconds, labelled "5 s", "10 s", "30 s", "1 min", "1 min 30 s", "2 min"; default 10. Any other stored value reads as the nearest choice (ties go to the larger); non-numbers read as 10.
 - Act only after **2 stranger looks in a row**; the second look starts immediately.
 - Cover countdown: **30 s**. Text: "The owner of this laptop is away. Please step back." plus "Locking in N s".
 - Extra trigger: input after **45 s** without input.
@@ -27,7 +27,7 @@
 1. Owner sits with a friend, looks at their phone; the cover appears over the owner's work and the owner clicks it → must close, not lock, if the latest look saw the owner (Task 2 `test_dismissed_*`).
 2. Stranger turns away for one look → one "nobody" must not close the cover; two in a row do (builder's call, Task 2 `test_cover_closes_after_two_nobody`).
 3. Meta+L or a Howdy unlock during a look → the look stops, no cover/lock actions while locked, state resets at unlock (Task 5 manual step + Task 2 `test_reset`).
-4. Hand-edited `settings.json` with `"secure_interval": "abc"` or `5` or `9999` → 10 / 10 / 120 (Task 2 `test_secure_interval_clamps`).
+4. Hand-edited `settings.json` with `"secure_interval": "abc"` or `1` or `45` or `9999` → 10 / 5 / 60 / 120 (Task 2 `test_secure_interval_clamps`).
 5. Service restarted mid-capture of a stranger → the partial is recovered into Strangers, never into Wrong passwords (Task 3 `test_recover_partials_keeps_kind`).
 
 ---
@@ -68,7 +68,7 @@ Built first because KDE Wayland focus behaviour decides whether the design holds
 
 **Interfaces:**
 - Produces: `DEFAULTS` gains `"full_secure": False, "secure_interval": 10`.
-- Produces: `SECURE_MIN = 10`, `SECURE_MAX = 120`, `COVER_SECONDS = 30`, `CONFIRM_LOOKS = 2`.
+- Produces: `SECURE_INTERVALS = (5, 10, 30, 60, 90, 120)`, `COVER_SECONDS = 30`, `CONFIRM_LOOKS = 2`.
 - Produces: `secure_interval(s: dict) -> int`.
 - Produces: `idle_should_look(s: dict) -> bool` = `no_autolock` on and `full_secure` off.
 - Produces: `secure_state() -> dict` = `{"strangers": 0, "nobodies": 0, "cover_since": None, "last": None}`.
@@ -84,7 +84,8 @@ Rules for `secure_step` (`seen` ∈ owner/stranger/nobody/busy; always set `stat
 
 ```python
 def test_secure_interval_clamps(self):
-    for value, want in ((None, 10), (5, 10), (10, 10), (45, 45), (120, 120), (9999, 120), ("abc", 10), ("30", 30)):
+    for value, want in ((None, 10), ("abc", 10), (1, 5), (5, 5), (10, 10), (20, 30), (45, 60), (90, 90),
+                        (105, 120), (9999, 120), ("30", 30)):
         self.assertEqual(store.secure_interval({"secure_interval": value}), want, value)
 
 def test_idle_should_look(self):
@@ -287,11 +288,11 @@ Behaviour (one daemon thread, plus the swayidle reader thread):
 - `AttemptsPage` gains class attributes `kind = "attempts"`, `empty_text`, `since_text` (`"{n} attempt(s) since your last unlock"`); it passes `self.kind` to `store.attempts`, `store.attempts_dir` (watcher). `StrangersPage(AttemptsPage)`: `title = "Strangers"`, `kind = "strangers"`, empty text `"No strangers seen at your screen."`, since text `"{n} stranger(s) since your last unlock"`.
 - `AttemptCard`: tag `"Locked"` when `meta.get("locked")`; the delete button's accessible name says "record" instead of "attempt".
 - `PAGES = [AttemptsPage, StrangersPage, StatusPage, SettingsPage]`; `MainWindow` passes `since` only to the page whose `kind` matches the launch's `page`.
-- Settings: checkbox `"Full secure mode: keep the screen on, cover and lock it only for a stranger"`, spin box `"Check every"` `QSpinBox(minimum=10, maximum=120, suffix=" s")`, saved as `full_secure` / `secure_interval`. While on: the No auto-lock checkbox and "Stay unlocked" combo are disabled and a note `"Full secure mode keeps the screen on"` shows.
+- Settings: checkbox `"Full secure mode: keep the screen on, cover and lock it only for a stranger"`, dropdown `"Check every"` (`QComboBox`, items from `SECURE_INTERVALS` with the labels in Global Constraints, item data = seconds), saved as `full_secure` / `secure_interval`. While on: the No auto-lock checkbox and "Stay unlocked" combo are disabled and a note `"Full secure mode keeps the screen on"` shows.
 - Status: row `"Full secure mode"` → `"on, every N s"` or `"off"`.
 
 - [ ] **Step 1: Implement**
-- [ ] **Step 2: Verify** `./presence-guard ui`: Strangers page lists the Task 5 records with "Locked" tags; Delete works; toggling Full secure greys out No auto-lock; spin box stops at 10 and 120; `settings.json` shows the values; Status shows the row. `python3 -m unittest test_store -q` → `OK`.
+- [ ] **Step 2: Verify** `./presence-guard ui`: Strangers page lists the Task 5 records with "Locked" tags; Delete works; toggling Full secure greys out No auto-lock; the dropdown offers exactly the six choices and reopens on the saved one; `settings.json` shows the values; Status shows the row. `python3 -m unittest test_store -q` → `OK`.
 - [ ] **Step 3: Commit** `git commit -m "Add the Strangers page and full secure settings"`
 
 ---
@@ -302,7 +303,7 @@ Behaviour (one daemon thread, plus the swayidle reader thread):
 - Modify: `README.md` (only the lines below; the owner's own uncommitted README edit must not be committed with it: stage with `git add -p`)
 
 - Intro list: add `4. **Full secure mode.** Keeps the screen on. If someone else sits down while you're away, it covers the screen, warns them, and locks after 30 s.`
-- App table: add a **Strangers** row; Settings row gains "**Full secure mode** on/off and how often it checks (10 s to 2 min)."
-- Limits: `- Full secure mode turns the IR camera on for 3 s every check (about 30 % of the time at 10 s), and checks pause while any camera is in use.`
+- App table: add a **Strangers** row; Settings row gains "**Full secure mode** on/off and how often it checks (5 s to 2 min)."
+- Limits: `- Full secure mode turns the IR camera on for 3 s every check (about 30 % of the time at 10 s, 60 % at 5 s), and checks pause while any camera is in use.`
 
 - [ ] **Step 1: Edit** · **Step 2:** `git diff --cached README.md` shows only these lines · **Step 3: Commit** `git commit -m "Document full secure mode"`

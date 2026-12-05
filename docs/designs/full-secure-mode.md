@@ -28,7 +28,8 @@ back. Locking in 30 s."* with a live countdown. During the 30 s the camera check
   comes up, so a dismissal alone must not lock them out (review D1).
 
 **When it checks:**
-- every *N* seconds, N editable in Settings: **default 10 s, min 10 s, max 120 s**;
+- every *N* seconds, N picked from a dropdown in Settings: **5 s, 10 s, 30 s, 1 min, 1 min 30 s, 2 min; default
+  10 s** (owner's change after review);
 - right away when the keyboard/mouse is used after **45 s** without input;
 - never while the screen is locked (Howdy and the lock screen own the camera then).
 
@@ -50,10 +51,10 @@ not a new service. One extra systemd unit buys nothing; settings are already re-
 without a restart.
 
 ## Design
-**Settings** (`pg/store.py` `DEFAULTS`): `"full_secure": False`, `"secure_interval": 10`. Clamp the interval to
-10–120 when read, so a hand-edited file can't break it.
+**Settings** (`pg/store.py` `DEFAULTS`): `"full_secure": False`, `"secure_interval": 10`. A value that isn't one of
+the six choices is read as the nearest choice (non-numbers as 10), so a hand-edited file can't break it.
 
-**Settings page** (`pg/ui.py`): a "Full secure mode" checkbox and a "Check every … s" spin box (10–120). While it is
+**Settings page** (`pg/ui.py`): a "Full secure mode" checkbox and a "Check every" dropdown (5 s, 10 s, 30 s, 1 min, 1 min 30 s, 2 min). While it is
 on, the "No auto-lock" controls are disabled with a note *"Full secure mode keeps the screen on"*: full secure takes
 over.
 
@@ -98,7 +99,7 @@ Reuse `take_photos`, the attempt folder layout and the page code; only the folde
 - **Measured:** loading the face model takes ~4 s (imports 1.9 s + models 2.1 s), so it must be cached; the face
   detector takes ~160 ms per 320 px frame, so a 3 s look keeps one core busy: ~30 % of a core at N = 10 s.
 - KWin focus-stealing prevention is at its default "Low" here, so the cover should get focus; still test first.
-- **The IR camera's light is on about 3 s of every N.** At 10 s that's ~30 % of the time: battery and a visible
+- **The IR camera's light is on about 3 s of every N.** At 10 s that's ~30 % of the time, at 5 s ~60 %: battery and a visible
   light. That's why N is editable.
 - **The face detector only sees roughly frontal faces.** Someone reading over the owner's shoulder from a steep angle
   may count as "nobody". Accepted.

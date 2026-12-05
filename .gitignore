@@ -7,3 +7,6 @@ snapshots/
 __pycache__/
 *.pyc
 .env
+!docs/images/*.jpg
+!docs/images/*.png
+.docs/internal/

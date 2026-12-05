@@ -6,14 +6,19 @@ and photograph whoever types a wrong password on the lock screen.
                         lock-screen check when the screen unlocks, photograph wrong passwords, and
                         announce new attempts with a notification at unlock
   presence-guard idle   look once; if it's you (or, per Settings, anyone) or the camera is busy, report
-                        activity so KDE restarts its lock timer. Does nothing when "No auto-lock" is off.
+                        activity so KDE restarts its lock timer. Does nothing when "No auto-lock" is off
+                        or "Full secure mode" is on.
   presence-guard check  look once, print owner/stranger/nobody/busy, exit 0 only for owner
   presence-guard photo  test the chosen camera: take the photos into the test folder (never an attempt)
   presence-guard sddm-watch OWNER   (root, from presence-guard-sddm@OWNER.service) photograph wrong
                         passwords on the SDDM login screen into OWNER's attempts
-  presence-guard ui     open the app (--since=NAME: only attempts newer than NAME, as the unlock notification does)
+  presence-guard ui     open the app (--strangers: the strangers page; --since=NAME: only attempts newer than NAME, as the unlock notification does)
+  presence-guard test-cover  ask the running service to raise a real cover now (full secure mode on, screen unlocked)
+  presence-guard cover [--seconds=N] [--tries=N]  (started by the daemon) full-screen cover on every monitor; exit 0 when
+                        terminated, 3 when pushed away (the daemon brings it back)
 
-presence-guard never locks anything itself: if it isn't you, KDE simply locks on schedule.
+Outside full secure mode presence-guard never locks anything itself: if it isn't you, KDE simply locks on
+schedule. In full secure mode it covers the screen for a stranger and locks if they stay (SecureGuard).
 """
 import configparser
 import getpass
@@ -23,6 +28,7 @@ import os
 import pwd
 import queue
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -34,6 +40,8 @@ from pg import store  # noqa: E402
 from pg.system import kde_lock_seconds  # noqa: E402
 
 LOOK_SECONDS = 3     # how long to look per check
+COVER_TRIES = 3      # wrong cover passwords per stranger
+VERIFY_SECONDS = 5   # the look after Ctrl+Shift+I on the cover
 LEAD_SECONDS = 15    # check this long before KDE's auto-lock (model loading + LOOK_SECONDS)
 DARK_MEAN = 10       # skip near-black frames (IR emitter still warming up)
 MAX_HEIGHT = 320     # Howdy's max_height: frames are scaled to this before matching
@@ -58,28 +66,53 @@ def camera_in_use():
     return False
 
 
-def look():
-    """Return "owner", "stranger" (a face that isn't you), "nobody", or "busy" (a camera is in use)."""
+_models = None
+_models_mtime = None
+
+
+def face_models():
+    """What a look needs: camera path, certainty, encodings, detector, predictor, encoder.
+    Loaded on first use, and again when the face model changes (e.g. after `sudo howdy add`)."""
+    global _models, _models_mtime
+    model = f"/etc/howdy/models/{getpass.getuser()}.dat"
+    mtime = os.stat(model).st_mtime
+    if _models is None or mtime != _models_mtime:
+        import dlib
+        import numpy as np
+
+        howdy = configparser.ConfigParser()
+        howdy.read("/etc/howdy/config.ini")
+        camera = howdy.get("video", "device_path")  # the IR camera Howdy uses
+        certainty = howdy.getfloat("video", "certainty", fallback=3.5) / 10  # same scale Howdy uses
+        encodings = np.array([d for m in json.load(open(model)) for d in m["data"]])
+        _models = (camera, certainty, encodings, dlib.get_frontal_face_detector(),
+                   dlib.shape_predictor(DLIB_DATA + "shape_predictor_5_face_landmarks.dat"),
+                   dlib.face_recognition_model_v1(DLIB_DATA + "dlib_face_recognition_resnet_model_v1.dat"))
+        _models_mtime = mtime
+    return _models
+
+
+def look(stop=None, seconds=LOOK_SECONDS):
+    """Return "owner", "stranger" (a face that isn't you), "nobody", or "busy" (a camera is in use),
+    or None if `stop` (a threading.Event) was set first."""
     if camera_in_use():
         return "busy"
     import cv2
-    import dlib
     import numpy as np
 
-    howdy = configparser.ConfigParser()
-    howdy.read("/etc/howdy/config.ini")
-    camera = howdy.get("video", "device_path")  # the IR camera Howdy uses
-    certainty = howdy.getfloat("video", "certainty", fallback=3.5) / 10  # same scale Howdy uses
-    encodings = np.array([d for m in json.load(open(f"/etc/howdy/models/{getpass.getuser()}.dat")) for d in m["data"]])
-    detector = dlib.get_frontal_face_detector()
-    predictor = dlib.shape_predictor(DLIB_DATA + "shape_predictor_5_face_landmarks.dat")
-    encoder = dlib.face_recognition_model_v1(DLIB_DATA + "dlib_face_recognition_resnet_model_v1.dat")
-
+    camera, certainty, encodings, detector, predictor, encoder = face_models()
+    if stop and stop.is_set():
+        return None  # e.g. locked during the first model load: leave the IR camera to Howdy
     cam = cv2.VideoCapture(camera, cv2.CAP_V4L2)
+    if stop and stop.is_set():
+        cam.release()
+        return None
     seen = "busy"  # stays "busy" unless we actually get a frame (camera in use by a meeting app etc.)
-    end = time.monotonic() + LOOK_SECONDS
+    end = time.monotonic() + seconds
     try:
         while cam.isOpened() and time.monotonic() < end:
+            if stop and stop.is_set():
+                return None
             ok, frame = cam.read()
             if not ok:
                 continue
@@ -202,16 +235,259 @@ class Worker:
         if new:
             store.mark_seen(new[0]["name"])
             threading.Thread(target=notify, args=(new, seen), daemon=True).start()
+        if self.source == "lock":
+            seen = store.last_seen("strangers")
+            new = [a for a in store.attempts("strangers") if store.is_new(a["name"], seen)]
+            if new:
+                store.mark_seen(new[0]["name"], "strangers")
+                threading.Thread(target=notify, args=(new, seen, "strangers"), daemon=True).start()
 
 
-def notify(new, since):
-    """Notification with the newest photo; clicking it opens the app on just these attempts."""
+def end(process, group=False):
+    """Terminate, then kill after 2 s. group: signal its whole process group (kde-inhibit leaves its child behind)."""
+    if not process or process.pid <= 1:
+        return  # killpg(1) or killpg(0) would signal every process we own: the whole desktop session
+
+    def send(sig):
+        if not group:
+            process.terminate() if sig == signal.SIGTERM else process.kill()
+            return
+        try:
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            pass  # the whole group is already gone
+    send(signal.SIGTERM)
+    try:
+        process.wait(2)
+    except subprocess.TimeoutExpired:
+        send(signal.SIGKILL)
+        process.wait()
+
+
+class SecureGuard:
+    """Full secure mode: look every N s; cover the screen for a confirmed stranger and lock if they stay.
+
+    One thread does all looking and acting; locked(), poke() and the cover's reader only set flags and events.
+    """
+
+    def __init__(self):
+        self.is_locked = False
+        self.wake = threading.Event()    # ends a wait early: poke, lock change
+        self.stop = threading.Event()    # ends the look in progress: lock, Ctrl+Shift+I
+        self.verify = threading.Event()  # Ctrl+Shift+I: make the next look a VERIFY_SECONDS one
+        self.test = threading.Event()    # SIGUSR1 (presence-guard test-cover): raise a test cover
+        self.testing = False             # the cover up is a test: only Ctrl+Shift+I looks, no photos
+        self.password_ok = threading.Event()  # the cover got the right password: close it like an owner sighting
+        self.state = store.secure_state()
+        self.cover = None                # the `presence-guard cover` process while it's up
+        self.wrong = 0                   # wrong cover passwords so far for this stranger
+        self.revived = float("-inf")     # monotonic time of the last restart of a pushed-away cover
+        self.reader = None               # the thread reading the cover's stdout
+        self.record = None               # (photo thread, {"path": ...}) for the current stranger
+        self.due = 0                     # monotonic time of the next look when no cover is up
+        self.inhibitor = None            # kde-inhibit, held while the mode is on and the screen unlocked
+        self.lock_pending = False        # a Lock call failed: keep the cover up and try again
+
+    def start(self):
+        try:
+            store.recover_partials(kind="strangers")
+        except OSError:
+            traceback.print_exc()
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def locked(self, is_locked):
+        self.is_locked = is_locked
+        if is_locked:
+            self.stop.set()
+        self.wake.set()
+
+    def poke(self):
+        self.wake.set()
+
+    def run(self):
+        while True:
+            try:
+                self.round()
+            except Exception:
+                traceback.print_exc()  # e.g. Howdy has no face model yet; try again shortly
+                time.sleep(5)
+
+    def wait(self, seconds):
+        if self.wake.wait(seconds):
+            self.wake.clear()
+            self.due = 0
+
+    def round(self):
+        self.stop.clear()  # before the checks below, so a lock from here on still stops the look
+        s = store.settings()
+        if self.is_locked or not s.get("full_secure"):
+            self.reset()
+            self.wait(5)
+            return
+        if not self.inhibitor or self.inhibitor.poll() is not None:
+            end(self.inhibitor, group=True)  # it died: don't leave its sleep behind
+            # Blocks KDE's auto-lock and sleep; SimulateUserActivity would also reset swayidle's 45 s timer.
+            self.inhibitor = subprocess.Popen(["kde-inhibit", "--screenSaver", "--power", "sleep", "infinity"],
+                                              start_new_session=True)
+        if self.lock_pending:
+            self.act("lock", s)
+            if self.lock_pending:
+                self.wait(1)  # don't hammer D-Bus
+            return
+        if self.uncover_on_password(s):
+            return
+        if self.test.is_set():
+            self.test.clear()
+            if not self.cover:
+                self.open_test_cover()
+        if self.testing:
+            return self.test_round(s)
+        now = time.monotonic()
+        if not self.cover and now < self.due:
+            self.wait(min(5, self.due - now))  # in steps, so settings stay current
+            return
+        seconds = VERIFY_SECONDS if self.verify.is_set() else LOOK_SECONDS
+        self.verify.clear()
+        seen = look(self.stop, seconds)
+        if self.uncover_on_password(s):  # before any lock decision, so a deadline lock can't win
+            return
+        if seen is not None:  # None: stopped by a lock or Ctrl+Shift+I, the next round looks again
+            self.act(store.secure_step(self.state, seen, time.monotonic()), s)
+            if seen == "busy" and self.cover:
+                self.wait(0.5)  # "busy" returns at once: don't scan /proc back to back
+        self.revive_cover()  # after the step: an uncover or lock has already closed it
+
+    def open_test_cover(self):
+        self.state = {**store.secure_state(), "cover_since": time.monotonic()}  # a stranger just confirmed; no look yet
+        self.testing = True
+        self.open_cover(photos=False)
+
+    def test_round(self, s):
+        """A test cover: no regular looks (the owner would close it at once); the deadline still locks for real."""
+        if store.secure_expired(self.state, time.monotonic()):
+            return self.act("lock", s)
+        self.revive_cover()
+        if not self.verify.is_set():
+            return self.wait(0.5)  # short steps: the deadline and Ctrl+Shift+I stay prompt
+        self.verify.clear()
+        seen = look(self.stop, VERIFY_SECONDS)
+        if self.uncover_on_password(s) or seen is None:
+            return
+        self.act(store.secure_test_step(self.state, seen, time.monotonic()), s)
+        self.revive_cover()
+
+    def uncover_on_password(self, s):
+        if not self.password_ok.is_set():
+            return False
+        self.password_ok.clear()
+        self.act("uncover", s)
+        return True
+
+    def act(self, action, s):
+        if action == "cover":
+            self.open_cover()
+        elif action == "uncover":
+            self.close_cover()
+            self.state = store.secure_state()
+        elif action == "lock":
+            self.lock_pending = not screensaver("Lock")  # empty stdout: the D-Bus call failed
+            if self.lock_pending:
+                return
+            self.close_cover()
+            self.state = store.secure_state()
+            self.tag_locked()
+        self.due = 0 if action in ("confirm", "cover", "wait") else time.monotonic() + store.secure_interval(s)
+
+    def reset(self):
+        self.close_cover()
+        end(self.inhibitor, group=True)
+        self.inhibitor = None
+        self.lock_pending = False
+        self.state = store.secure_state()
+        self.due = 0
+
+    def open_cover(self, photos=True):
+        if photos:
+            record = {}
+            self.record = (threading.Thread(target=self.photograph, args=(time.time(), record), daemon=True), record)
+            self.record[0].start()
+        self.start_cover(store.COVER_SECONDS, COVER_TRIES)
+
+    def start_cover(self, seconds, tries):
+        self.cover = subprocess.Popen([ME, "cover", f"--seconds={seconds}", f"--tries={tries}"],
+                                      stdout=subprocess.PIPE, text=True)
+        self.reader = threading.Thread(target=self.read_cover, args=(self.cover,), daemon=True)
+        self.reader.start()
+
+    def revive_cover(self):
+        """The cover exited by itself (pushed away): bring it back, same stranger, same countdown and tries."""
+        now = time.monotonic()
+        if not self.cover or self.cover.poll() is None or now - self.revived < 1:
+            return  # at most one a second, so a cover that can't get focus doesn't spin
+        self.revived = now
+        self.reader.join(1)  # let it read the old cover's last "wrong" lines first
+        self.start_cover(store.cover_seconds_left(self.state, now), max(0, COVER_TRIES - self.wrong))
+
+    def read_cover(self, cover):
+        for line in cover.stdout:
+            if line.strip() == "verify" and cover is self.cover:
+                self.verify.set()
+                self.stop.set()
+            elif line.strip() == "wrong" and cover is self.cover:
+                self.wrong += 1
+            elif line.strip() == "owner" and cover is self.cover:
+                self.password_ok.set()
+                self.stop.set()
+                self.wake.set()
+        cover.wait()  # an exit by itself lets the current look finish: that look decides (see round)
+
+    def close_cover(self):
+        cover, self.cover = self.cover, None
+        self.testing = False
+        self.wrong = 0
+        self.verify.clear()
+        self.password_ok.clear()
+        end(cover)
+
+    def photograph(self, t, record):
+        try:
+            camera = store.settings()["camera"]
+            partial = store.new_attempt(t, "strangers")
+            count, error = take_photos(camera, partial) if camera else (0, "no camera chosen")
+            record["path"] = store.finish_attempt(partial, {"first_failure": t, "last_failure": t, "photos": count,
+                                                            "error": error, "locked": False})
+        except Exception:
+            traceback.print_exc()
+
+    def tag_locked(self):
+        if not self.record:
+            return
+        thread, record = self.record
+        self.record = None
+        thread.join(15)  # the photos take a few seconds; the screen is already locked
+        if thread.is_alive():  # the camera hangs: tag it whenever it finishes, without holding up the loop
+            threading.Thread(target=self.tag, args=(thread, record), daemon=True).start()
+        else:
+            self.tag(thread, record)
+
+    @staticmethod
+    def tag(thread, record):
+        thread.join()
+        meta = store.read_meta(record["path"]) if "path" in record else None
+        if meta is not None:
+            meta["locked"] = True
+            store.write_meta(record["path"], meta)
+
+
+def notify(new, since, kind="attempts"):
+    """Notification with the newest photo; clicking it opens the app on just these attempts (or strangers)."""
     newest = new[0]
     icon = newest["photos"][0] if newest["photos"] else "camera-photo"
-    title = f"{len(new)} wrong-password attempt{'s' if len(new) > 1 else ''}"
+    s = "s" if len(new) > 1 else ""
+    title = f"{len(new)} wrong-password attempt{s}" if kind == "attempts" else f"{len(new)} stranger{s} at your screen"
     when = time.strftime("%a %d %b, %H:%M", time.localtime(newest["time"]))
     body = f"While you were away · latest {when}"
-    if all(a["meta"].get("probably_you") for a in new):
+    if kind == "attempts" and all(a["meta"].get("probably_you") for a in new):
         body += " · probably you"
     clicked = subprocess.run(["notify-send", "-a", "Presence Guard", "-i", icon, "-A", "default=Open", title, body],
                              capture_output=True, text=True).stdout.strip()
@@ -219,7 +495,7 @@ def notify(new, since):
         # Its own unit, so restarting presence-guard doesn't close the window.
         subprocess.run(["systemd-run", "--user", "--collect", "--quiet",
                         "-E", "WAYLAND_DISPLAY", "-E", "DISPLAY", "-E", "XDG_RUNTIME_DIR",
-                        ME, "ui", f"--since={since or ''}"])
+                        ME, "ui", *(["--strangers"] if kind == "strangers" else []), f"--since={since or ''}"])
 
 
 def watch_journal(args, needle, worker):
@@ -240,6 +516,19 @@ def watch():
     # The lock screen runs as you, so its PAM failures land in your own journal (no root needed).
     threading.Thread(target=watch_journal, daemon=True,
                      args=([f"_UID={os.getuid()}", "_COMM=kscreenlocker_g"], LOCK_FAILURE, worker)).start()
+    guard = SecureGuard()
+    guard.locked(screen_locked())
+    guard.start()
+    # Handlers run in the main thread: only set events.
+    signal.signal(signal.SIGUSR1, lambda *_: (guard.test.set(), guard.wake.set()))
+    # A second swayidle: input after 45 s idle triggers a full-secure look at once.
+    resumed = subprocess.Popen(["swayidle", "timeout", "45", "true", "resume", "echo resume"],
+                               stdout=subprocess.PIPE, text=True)
+
+    def poke_on_resume():
+        for _ in resumed.stdout:
+            guard.poke()
+    threading.Thread(target=poke_on_resume, daemon=True).start()
     lock = kde_lock_seconds()
     if lock > LEAD_SECONDS:
         # swayidle only counts down while nothing blocks idle, so meetings/videos never trigger a check.
@@ -247,7 +536,10 @@ def watch():
     monitor = subprocess.Popen(["gdbus", "monitor", "--session", "--dest", "org.freedesktop.ScreenSaver"],
                                stdout=subprocess.PIPE, text=True)
     for line in monitor.stdout:
+        if "ActiveChanged (true" in line:
+            guard.locked(True)
         if "ActiveChanged (false" in line:  # screen just unlocked
+            guard.locked(False)
             stop_howdy()
             threading.Timer(UNLOCK_GRACE, worker.events.put, (("unlock", time.time()),)).start()
     sys.exit("lost connection to KDE")  # systemd restarts us (and swayidle with us)
@@ -296,11 +588,27 @@ if __name__ == "__main__":
     if mode[:1] == ["ui"]:
         from pg import ui
         since = next((a.split("=", 1)[1] for a in mode[1:] if a.startswith("--since=")), None)
-        sys.exit(ui.main(since))
+        sys.exit(ui.main(since, "strangers" if "--strangers" in mode[1:] else "attempts"))
+    if mode[:1] == ["cover"]:
+        opts = [a.partition("=") for a in mode[1:]]
+        if any(k not in ("--seconds", "--tries") or not v.isdigit() for k, _, v in opts):
+            print(__doc__, file=sys.stderr)
+            sys.exit(2)
+        from pg import ui
+        sys.exit(ui.cover_main(**{k[2:]: int(v) for k, _, v in opts}))
+    if mode == ["test-cover"]:
+        if not store.settings().get("full_secure"):
+            sys.exit("Turn on Full secure mode in Settings first.")
+        run = subprocess.run(["systemctl", "--user", "kill", "--kill-whom=main", "-s", "USR1", "presence-guard"])
+        print("Asked the service for a test cover." if run.returncode == 0 else "Could not reach the service.")
+        sys.exit(run.returncode)
     if mode == ["idle"]:
         # Idle time keeps counting on the lock screen; there's no auto-lock left to stop, so don't touch the camera.
         s = store.settings()
-        if s["no_autolock"] and not screen_locked() and store.stop_autolock(look(), s):
+        if store.idle_should_look(s) and not screen_locked() and store.stop_autolock(look(), s):
             report_activity()
-    else:
+    elif mode == []:
         watch()
+    else:
+        print(__doc__, file=sys.stderr)  # an unknown argument must never start a second daemon
+        sys.exit(2)

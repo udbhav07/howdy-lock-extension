@@ -39,6 +39,39 @@ class StoreTest(unittest.TestCase):
         for d in (store.data_dir(), store.attempts_dir(), path):
             self.assertEqual(stat.S_IMODE(os.stat(d).st_mode), 0o700, d)
 
+    # strangers (a second kind of record, own folder)
+
+    def test_kinds_are_separate(self):
+        a = self.make_attempt(T0)
+        s = store.finish_attempt(store.new_attempt(T0 + 5, "strangers"), {"first_failure": T0 + 5, "photos": 0})
+        self.assertEqual([x["path"] for x in store.attempts()], [a])
+        self.assertEqual([x["path"] for x in store.attempts("strangers")], [s])
+        self.assertEqual(stat.S_IMODE(os.stat(store.attempts_dir("strangers")).st_mode), 0o700)
+
+    def test_delete_stranger(self):
+        s = store.finish_attempt(store.new_attempt(T0, "strangers"), {"first_failure": T0})
+        store.delete_attempt(s)
+        self.assertEqual(store.attempts("strangers"), [])
+        with self.assertRaises(ValueError):
+            store.delete_attempt(os.path.join(store.data_dir(), "test"))
+
+    def test_last_seen_per_kind(self):
+        store.mark_seen("2026-01-01_00-00-00", "strangers")
+        self.assertIsNone(store.last_seen())
+        self.assertEqual(store.last_seen("strangers"), "2026-01-01_00-00-00")
+
+    def test_prune_covers_strangers(self):
+        store.finish_attempt(store.new_attempt(T0, "strangers"), {"first_failure": T0, "last_failure": T0})
+        store.save_settings({"keep_days": 1})
+        store.prune(now=T0 + 2 * 86400)
+        self.assertEqual(store.attempts("strangers"), [])
+
+    def test_recover_partials_keeps_kind(self):
+        store.new_attempt(T0, "strangers")
+        store.recover_partials(now=T0 + 120, kind="strangers")
+        self.assertEqual(len(store.attempts("strangers")), 1)
+        self.assertEqual(store.attempts(), [])
+
     # settings
 
     def test_settings_default_has_photos_off_until_camera_chosen(self):
@@ -65,6 +98,20 @@ class StoreTest(unittest.TestCase):
         with open(store.settings_file(), "w") as f:
             f.write("{half written")
         self.assertEqual(store.settings(), store.DEFAULTS)
+
+    def test_password_right_passes_wrong_fails_and_salt_differs(self):
+        a, b = store.password_record("hunter2"), store.password_record("hunter2")
+        self.assertTrue(store.check_password(a, "hunter2"))
+        self.assertFalse(store.check_password(a, "hunter3"))
+        self.assertNotEqual(a, b)
+
+    def test_missing_or_malformed_password_record_fails(self):
+        for record in (None, {}, {"salt": "zz", "hash": "00"}, {"salt": "00"}, "x"):
+            self.assertFalse(store.check_password(record, "x"), record)
+
+    def test_settings_file_is_private(self):
+        store.save_settings({"cover_password": store.password_record("pw")})
+        self.assertEqual(stat.S_IMODE(os.stat(store.settings_file()).st_mode), 0o600)
 
     def test_atomic_write_leaves_no_temp_file(self):
         store.save_settings({"keep_days": 3})
@@ -180,6 +227,78 @@ class StoreTest(unittest.TestCase):
         a = {"time": T0, "meta": {"last_failure": T0 + 100 * 86400}}
         self.assertFalse(store.prunable(a, T0 + 100 * 86400 + 30, keep_days=1))
         self.assertTrue(store.prunable(a, T0 + 100 * 86400 + 300, keep_days=1))
+
+    def test_secure_interval_clamps(self):
+        for value, want in ((None, 10), ("abc", 10), (1, 5), (5, 5), (10, 10), (20, 30), (45, 60), (90, 90),
+                            (105, 120), (9999, 120), ("30", 30)):
+            self.assertEqual(store.secure_interval({"secure_interval": value}), want, value)
+
+    def test_idle_should_look(self):
+        self.assertTrue(store.idle_should_look({"no_autolock": True, "full_secure": False}))
+        self.assertFalse(store.idle_should_look({"no_autolock": True, "full_secure": True}))
+        self.assertFalse(store.idle_should_look({"no_autolock": False, "full_secure": False}))
+
+    def run_looks(self, looks, start=T0, gap=3):
+        state, out = store.secure_state(), []
+        for i, seen in enumerate(looks):
+            out.append(store.secure_step(state, seen, start + i * gap))
+        return state, out
+
+    def test_never_covers_without_a_stranger(self):
+        _, out = self.run_looks(["owner", "nobody", "busy", "owner", "nobody"])
+        self.assertEqual(set(out), {"stay"})
+
+    def test_one_stranger_look_only_confirms(self):
+        _, out = self.run_looks(["stranger", "owner", "stranger", "nobody"])
+        self.assertEqual(out, ["confirm", "stay", "confirm", "stay"])
+
+    def test_two_strangers_cover(self):
+        _, out = self.run_looks(["stranger", "stranger"])
+        self.assertEqual(out, ["confirm", "cover"])
+
+    def test_owner_uncovers(self):
+        _, out = self.run_looks(["stranger", "stranger", "owner"])
+        self.assertEqual(out[-1], "uncover")
+
+    def test_cover_closes_after_two_nobody(self):
+        _, out = self.run_looks(["stranger", "stranger", "nobody", "stranger", "nobody", "nobody"])
+        self.assertEqual(out[2:], ["wait", "wait", "wait", "uncover"])
+
+    def test_locks_at_30s_if_stranger_or_busy(self):
+        for last in ("stranger", "busy"):
+            state, out = self.run_looks(["stranger", "stranger"])
+            self.assertEqual(store.secure_step(state, last, T0 + 3 + 29), "wait")
+            self.assertEqual(store.secure_step(state, last, T0 + 3 + 30), "lock")
+
+    def test_cover_seconds_left(self):
+        state = store.secure_state()
+        self.assertEqual(store.cover_seconds_left(state, T0), store.COVER_SECONDS)  # no cover yet
+        state["cover_since"] = T0
+        self.assertEqual(store.cover_seconds_left(state, T0 + 0.2), store.COVER_SECONDS)  # rounded up
+        self.assertEqual(store.cover_seconds_left(state, T0 + 12), store.COVER_SECONDS - 12)
+        self.assertEqual(store.cover_seconds_left(state, T0 + 100), 0)
+
+    def test_expired_after_cover_seconds(self):
+        state = store.secure_state()
+        self.assertFalse(store.secure_expired(state, T0))  # no cover
+        state["cover_since"] = T0
+        self.assertFalse(store.secure_expired(state, T0 + store.COVER_SECONDS - 1))
+        self.assertTrue(store.secure_expired(state, T0 + store.COVER_SECONDS))
+
+    def test_test_cover_look(self):
+        state = store.secure_state()
+        state["cover_since"] = T0
+        self.assertEqual(store.secure_test_step(state, "owner", T0 + 40), "uncover")
+        for seen in ("stranger", "nobody", "busy"):  # nobody never uncovers a test cover
+            self.assertEqual(store.secure_test_step(state, seen, T0 + 5), "wait", seen)
+            self.assertEqual(state["last"], seen)
+            self.assertEqual(store.secure_test_step(state, seen, T0 + 30), "lock", seen)
+
+    def test_reset(self):
+        state, _ = self.run_looks(["stranger", "stranger"])
+        self.assertEqual(store.secure_step(state, "owner", T0 + 10), "uncover")
+        self.assertIsNone(state["cover_since"])
+        self.assertEqual(store.secure_step(state, "stranger", T0 + 20), "confirm")  # same state: counting starts over
 
 
 if __name__ == "__main__":

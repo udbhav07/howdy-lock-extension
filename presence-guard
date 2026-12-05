@@ -244,8 +244,8 @@ class Worker:
 
 def end(process, group=False):
     """Terminate, then kill after 2 s. group: signal its whole process group (kde-inhibit leaves its child behind)."""
-    if not process:
-        return
+    if not process or process.pid <= 1:
+        return  # killpg(1) or killpg(0) would signal every process we own: the whole desktop session
 
     def send(sig):
         if not group:

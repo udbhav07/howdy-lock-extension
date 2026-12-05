@@ -24,6 +24,9 @@ back. Locking in 30 s."* with a live countdown. During the 30 s the camera check
 - **Ctrl+Shift+I** on the cover = "I'm the owner, check me": the current look is dropped and a **5 s** look starts at
   once; the cover shows "Checking… look at the camera". Owner → cover closes. Not the owner → "Not recognised", the
   cover stays and the countdown carries on (owner's request). It is not a dismissal, so it never locks by itself.
+  The owner can press it **at any time during the 30 s** (owner's request), including right after a failed check:
+  only a check that is still running ignores a new press; during "Not recognised" a press starts a new check. A check
+  started near (or after) 0 s still finishes and decides before any lock.
   Pressing it again and again can't hold the lock off: the 30 s deadline is checked after each look, so it's at most
   one 5 s look late. No hint on the cover (builder's call: the owner knows the keys; a stranger can't pass anyway);
 - nobody seen (stranger left) → cover closes;

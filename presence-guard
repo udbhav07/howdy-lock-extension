@@ -65,13 +65,16 @@ def camera_in_use():
 
 
 _models = None
+_models_mtime = None
 
 
 def face_models():
-    """What a look needs that never changes: camera path, certainty, encodings, detector, predictor, encoder.
-    Loaded once per process (after `howdy add`, restart the service)."""
-    global _models
-    if _models is None:
+    """What a look needs: camera path, certainty, encodings, detector, predictor, encoder.
+    Loaded on first use, and again when the face model changes (e.g. after `sudo howdy add`)."""
+    global _models, _models_mtime
+    model = f"/etc/howdy/models/{getpass.getuser()}.dat"
+    mtime = os.stat(model).st_mtime
+    if _models is None or mtime != _models_mtime:
         import dlib
         import numpy as np
 
@@ -79,10 +82,11 @@ def face_models():
         howdy.read("/etc/howdy/config.ini")
         camera = howdy.get("video", "device_path")  # the IR camera Howdy uses
         certainty = howdy.getfloat("video", "certainty", fallback=3.5) / 10  # same scale Howdy uses
-        encodings = np.array([d for m in json.load(open(f"/etc/howdy/models/{getpass.getuser()}.dat")) for d in m["data"]])
+        encodings = np.array([d for m in json.load(open(model)) for d in m["data"]])
         _models = (camera, certainty, encodings, dlib.get_frontal_face_detector(),
                    dlib.shape_predictor(DLIB_DATA + "shape_predictor_5_face_landmarks.dat"),
                    dlib.face_recognition_model_v1(DLIB_DATA + "dlib_face_recognition_resnet_model_v1.dat"))
+        _models_mtime = mtime
     return _models
 
 

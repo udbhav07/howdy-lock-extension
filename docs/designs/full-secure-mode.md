@@ -32,6 +32,18 @@ back. Locking in 30 s."* with a live countdown. During the 30 s the camera check
   most ~3 s old) saw the owner, otherwise lock **immediately**. The owner may be there but looking away when the cover
   comes up, so a dismissal alone must not lock them out (review D1).
 
+## At a glance (mode on)
+
+```mermaid
+flowchart LR
+    W["Screen on, unlocked"] -->|"every N s"| L{"Camera sees"}
+    L -->|"owner, nobody or busy"| W
+    L -->|"stranger twice, no owner"| C["Black cover, 30 s countdown, photos saved"]
+    C -->|"owner seen or Ctrl+Shift+I passes"| W
+    C -->|"stranger leaves"| W
+    C -->|"still there at 30 s, or cover dismissed"| X["Screen locks"]
+```
+
 ## Every case, as a flow
 
 Solid arrows are the camera loop; dotted arrows are things that can happen while the cover is up. "Look" = the IR

@@ -6,7 +6,8 @@ and photograph whoever types a wrong password on the lock screen.
                         lock-screen check when the screen unlocks, photograph wrong passwords, and
                         announce new attempts with a notification at unlock
   presence-guard idle   look once; if it's you (or, per Settings, anyone) or the camera is busy, report
-                        activity so KDE restarts its lock timer. Does nothing when "No auto-lock" is off.
+                        activity so KDE restarts its lock timer. Does nothing when "No auto-lock" is off
+                        or "Full secure mode" is on.
   presence-guard check  look once, print owner/stranger/nobody/busy, exit 0 only for owner
   presence-guard photo  test the chosen camera: take the photos into the test folder (never an attempt)
   presence-guard sddm-watch OWNER   (root, from presence-guard-sddm@OWNER.service) photograph wrong
@@ -60,28 +61,48 @@ def camera_in_use():
     return False
 
 
-def look():
-    """Return "owner", "stranger" (a face that isn't you), "nobody", or "busy" (a camera is in use)."""
+_models = None
+
+
+def face_models():
+    """What a look needs that never changes: camera path, certainty, encodings, detector, predictor, encoder.
+    Loaded once per process (after `howdy add`, restart the service)."""
+    global _models
+    if _models is None:
+        import dlib
+        import numpy as np
+
+        howdy = configparser.ConfigParser()
+        howdy.read("/etc/howdy/config.ini")
+        camera = howdy.get("video", "device_path")  # the IR camera Howdy uses
+        certainty = howdy.getfloat("video", "certainty", fallback=3.5) / 10  # same scale Howdy uses
+        encodings = np.array([d for m in json.load(open(f"/etc/howdy/models/{getpass.getuser()}.dat")) for d in m["data"]])
+        _models = (camera, certainty, encodings, dlib.get_frontal_face_detector(),
+                   dlib.shape_predictor(DLIB_DATA + "shape_predictor_5_face_landmarks.dat"),
+                   dlib.face_recognition_model_v1(DLIB_DATA + "dlib_face_recognition_resnet_model_v1.dat"))
+    return _models
+
+
+def look(stop=None, seconds=LOOK_SECONDS):
+    """Return "owner", "stranger" (a face that isn't you), "nobody", or "busy" (a camera is in use),
+    or None if `stop` (a threading.Event) was set first."""
     if camera_in_use():
         return "busy"
     import cv2
-    import dlib
     import numpy as np
 
-    howdy = configparser.ConfigParser()
-    howdy.read("/etc/howdy/config.ini")
-    camera = howdy.get("video", "device_path")  # the IR camera Howdy uses
-    certainty = howdy.getfloat("video", "certainty", fallback=3.5) / 10  # same scale Howdy uses
-    encodings = np.array([d for m in json.load(open(f"/etc/howdy/models/{getpass.getuser()}.dat")) for d in m["data"]])
-    detector = dlib.get_frontal_face_detector()
-    predictor = dlib.shape_predictor(DLIB_DATA + "shape_predictor_5_face_landmarks.dat")
-    encoder = dlib.face_recognition_model_v1(DLIB_DATA + "dlib_face_recognition_resnet_model_v1.dat")
+    camera, certainty, encodings, detector, predictor, encoder = face_models()
 
     cam = cv2.VideoCapture(camera, cv2.CAP_V4L2)
+    if stop and stop.is_set():
+        cam.release()
+        return None
     seen = "busy"  # stays "busy" unless we actually get a frame (camera in use by a meeting app etc.)
-    end = time.monotonic() + LOOK_SECONDS
+    end = time.monotonic() + seconds
     try:
         while cam.isOpened() and time.monotonic() < end:
+            if stop and stop.is_set():
+                return None
             ok, frame = cam.read()
             if not ok:
                 continue
@@ -305,7 +326,7 @@ if __name__ == "__main__":
     if mode == ["idle"]:
         # Idle time keeps counting on the lock screen; there's no auto-lock left to stop, so don't touch the camera.
         s = store.settings()
-        if s["no_autolock"] and not screen_locked() and store.stop_autolock(look(), s):
+        if store.idle_should_look(s) and not screen_locked() and store.stop_autolock(look(), s):
             report_activity()
     else:
         watch()

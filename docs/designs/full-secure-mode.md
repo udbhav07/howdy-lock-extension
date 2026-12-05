@@ -29,6 +29,18 @@ back. Locking in 30 s."* with a live countdown. During the 30 s the camera check
   started near (or after) 0 s still finishes and decides before any lock.
   Pressing it again and again can't hold the lock off: the 30 s deadline is checked after each look, so it's at most
   one 5 s look late. No hint on the cover (builder's call: the owner knows the keys; a stranger can't pass anyway);
+- **cover password** (owner's request: the face check alone can fail, e.g. bad light): the owner sets it in Settings.
+  If one is set, Ctrl+Shift+I also shows a password box on the cover, next to the face check; **either one passing
+  closes the cover** (same as the owner being seen). Approved calls:
+  - only a salted scrypt hash is stored (in settings.json, made 0600), never the password; the cover checks it;
+  - no password set → Ctrl+Shift+I is the face check only, as before;
+  - the countdown keeps running while typing (pausing would let a stranger stall the lock by typing); at 0 s it
+    locks and the owner logs in normally;
+  - a wrong password shows "Wrong password"; after **3 wrong tries** on one cover the box goes away for the rest of
+    that cover and only the face check is left;
+  - changing or clearing it in Settings doesn't ask for the old one (whoever reaches Settings could turn the mode
+    off anyway);
+  - the Strangers record is kept: a stranger was still seen;
 - nobody seen (stranger left) → cover closes;
 - still a stranger (or busy) at 0 s → lock;
 - the cover loses focus (Alt+Tab, minimize, Meta, desktop switch, click outside) → close it if the latest look (at
@@ -44,7 +56,7 @@ Full secure mode ON → screen stays on, camera checks every N s
 ├── Camera busy (another app)          → nothing happens
 └── Stranger, owner not there (2 looks in a row)
     └── Black cover + 30 s countdown, 5 photos saved to Strangers
-        ├── Owner seen, or Ctrl+Shift+I passes → cover closes, no password
+        ├── Owner seen, or Ctrl+Shift+I passes (face or cover password) → cover closes
         ├── Stranger leaves (nobody twice)     → cover closes
         ├── Stranger still there at 30 s       → screen locks
         └── Cover dismissed (Alt+Tab, etc.)
@@ -89,6 +101,9 @@ flowchart TD
     VERIFY --> SEE4{"Owner?"}
     SEE4 -- "yes" --> UNCOVER
     SEE4 -- "no: 'Not recognised' for 2 s" --> SEE3
+    COVER -.->|"Ctrl+Shift+I, cover password set"| PASS{"Right password? (3 tries per cover)"}
+    PASS -- "yes" --> UNCOVER
+    PASS -- "no: 'Wrong password'" --> SEE3
 
     COVER -.->|"dismissed: Alt+Tab, minimize, Meta key, close, or no focus within 2 s"| DISMISS{"Did the latest look see the owner?"}
     DISMISS -- "yes" --> UNCOVER

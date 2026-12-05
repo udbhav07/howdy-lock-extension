@@ -43,7 +43,7 @@ def thumbnail(path):
 
 
 class AttemptCard(QFrame):
-    def __init__(self, attempt, on_delete):
+    def __init__(self, attempt, on_delete, noun="attempt"):
         super().__init__()
         self.setFrameShape(QFrame.StyledPanel)
         meta = attempt["meta"]
@@ -55,6 +55,8 @@ class AttemptCard(QFrame):
             tags.append(f"{meta['failures']} tries")
         if meta.get("source") == "sddm":
             tags.append("Login screen")
+        if meta.get("locked"):
+            tags.append("Locked")
         if meta.get("probably_you"):
             tags.append("Probably you")
         for tag in tags:
@@ -63,7 +65,7 @@ class AttemptCard(QFrame):
             top.addWidget(label)
         top.addStretch()
         delete = QPushButton("Delete")
-        delete.setAccessibleName(f"Delete attempt from {local_time(attempt['time'])}")
+        delete.setAccessibleName(f"Delete {noun} from {local_time(attempt['time'])}")
         delete.clicked.connect(lambda: on_delete(attempt))
         top.addWidget(delete)
 
@@ -88,6 +90,10 @@ class AttemptCard(QFrame):
 
 class AttemptsPage(QWidget):
     title = "Wrong passwords"
+    kind = "attempts"
+    noun = "attempt"
+    empty_text = "No wrong-password attempts."
+    since_text = "{n} attempt{s} since your last unlock"
 
     def __init__(self, since):
         super().__init__()
@@ -114,7 +120,7 @@ class AttemptsPage(QWidget):
         layout.addWidget(scroll)
 
         # The watcher sees attempts appear or disappear; MainWindow also refreshes on focus for in-place updates.
-        self.watcher = QFileSystemWatcher([store.private_dir(store.attempts_dir())])
+        self.watcher = QFileSystemWatcher([store.private_dir(store.attempts_dir(self.kind))])
         self.debounce = QTimer(singleShot=True, interval=300, timeout=self.refresh)
         self.watcher.directoryChanged.connect(lambda _: self.debounce.start())
         self.refresh()
@@ -124,35 +130,46 @@ class AttemptsPage(QWidget):
         self.refresh()
 
     def refresh(self):
-        everything = store.attempts()
+        everything = store.attempts(self.kind)
         shown = everything if self.since is None else [a for a in everything if store.is_new(a["name"], self.since or None)]
         while self.list.count():
             old = self.list.takeAt(0).widget()
             old.setParent(None)  # off screen now; deleteLater alone leaves it painted until the event loop runs
             old.deleteLater()
         if self.since is None:
-            self.header.setText("Wrong passwords")
+            self.header.setText(self.title)
             self.show_all.hide()
         else:
             n = len(shown)
-            self.header.setText(f"{n} attempt{'' if n == 1 else 's'} since your last unlock")
+            self.header.setText(self.since_text.format(n=n, s="" if n == 1 else "s"))
             self.show_all.setText(f"Show all ({len(everything)})")
             self.show_all.show()
         for attempt in shown:
-            self.list.addWidget(AttemptCard(attempt, self.delete))
+            self.list.addWidget(AttemptCard(attempt, self.delete, self.noun))
         if not shown:
-            empty = QLabel("No wrong-password attempts." if store.photos_enabled(store.settings()) else
-                           "No wrong-password attempts.\nPhotos are off: pick a camera on the Settings page.")
+            photos_off = self.kind == "attempts" and not store.photos_enabled(store.settings())
+            empty = QLabel(self.empty_text + ("\nPhotos are off: pick a camera on the Settings page." if photos_off else ""))
             empty.setAlignment(Qt.AlignCenter)
             empty.setEnabled(False)
             self.list.addWidget(empty)
 
     def delete(self, attempt):
-        answer = QMessageBox.question(self, "Delete attempt",
-                                      f"Delete the attempt from {local_time(attempt['time'])} and its photos?")
+        answer = QMessageBox.question(self, f"Delete {self.noun}",
+                                      f"Delete the {self.noun} from {local_time(attempt['time'])} and its photos?")
         if answer == QMessageBox.Yes:
             store.delete_attempt(attempt["path"])
             self.refresh()
+
+
+class StrangersPage(AttemptsPage):
+    title = "Strangers"
+    kind = "strangers"
+    noun = "record"
+    empty_text = "No strangers seen at your screen."
+    since_text = "{n} stranger{s} since your last unlock"
+
+
+SECURE_LABELS = {5: "5 s", 10: "10 s", 30: "30 s", 60: "1 min", 90: "1 min 30 s", 120: "2 min"}
 
 
 class SettingsPage(QWidget):
@@ -175,7 +192,17 @@ class SettingsPage(QWidget):
         self.autolock_for.addItem("Only when you (the owner) are present", "owner")
         self.autolock_for.addItem("When anyone is present", "anyone")
 
+        self.full_secure = QCheckBox("Full secure mode: keep the screen on, cover and lock it only for a stranger")
+        self.secure_every = QComboBox()
+        for seconds in store.SECURE_INTERVALS:
+            self.secure_every.addItem(SECURE_LABELS[seconds], seconds)
+        self.secure_note = QLabel("Full secure mode keeps the screen on")
+        self.secure_note.setEnabled(False)
+
         form = QFormLayout()
+        form.addRow(self.full_secure)
+        form.addRow("Check every", self.secure_every)
+        form.addRow("", self.secure_note)
         form.addRow(self.no_autolock)
         form.addRow("Stay unlocked", self.autolock_for)
         form.addRow(self.enabled)
@@ -194,14 +221,28 @@ class SettingsPage(QWidget):
         self.no_autolock.toggled.connect(self.no_autolock_changed)
         self.autolock_for.currentIndexChanged.connect(
             lambda: store.save_settings({"no_autolock_for": self.autolock_for.currentData()}))
+        self.full_secure.toggled.connect(self.full_secure_changed)
+        self.secure_every.currentIndexChanged.connect(
+            lambda: store.save_settings({"secure_interval": self.secure_every.currentData()}))
 
     def no_autolock_changed(self, on):
         store.save_settings({"no_autolock": on})
         self.autolock_for.setEnabled(on)
 
+    def full_secure_changed(self, on):
+        store.save_settings({"full_secure": on})
+        self.apply_secure(on)
+
+    def apply_secure(self, on):
+        """Full secure mode owns the screen-on behaviour, so the plain No auto-lock controls step aside."""
+        self.no_autolock.setEnabled(not on)
+        self.autolock_for.setEnabled(not on and self.no_autolock.isChecked())
+        self.secure_note.setVisible(on)
+
     def refresh(self):
         s = store.settings()
-        widgets = (self.enabled, self.camera, self.keep, self.no_autolock, self.autolock_for)
+        widgets = (self.enabled, self.camera, self.keep, self.no_autolock, self.autolock_for, self.full_secure,
+                   self.secure_every)
         for widget in widgets:
             widget.blockSignals(True)
         self.camera.clear()
@@ -216,7 +257,9 @@ class SettingsPage(QWidget):
         self.keep.setValue(int(s["keep_days"] or 0))
         self.no_autolock.setChecked(bool(s["no_autolock"]))
         self.autolock_for.setCurrentIndex(max(0, self.autolock_for.findData(s["no_autolock_for"])))
-        self.autolock_for.setEnabled(bool(s["no_autolock"]))
+        self.full_secure.setChecked(bool(s["full_secure"]))
+        self.secure_every.setCurrentIndex(self.secure_every.findData(store.secure_interval(s)))
+        self.apply_secure(bool(s["full_secure"]))
         for widget in widgets:
             widget.blockSignals(False)
 
@@ -234,7 +277,7 @@ class StatusPage(QWidget):
         self.rows = {}
         form = QFormLayout()
         for key in ("Service", "Login-screen watcher", "KDE auto-lock", "IR camera (Howdy)", "RGB camera",
-                    "Wrong-password photos", "Last capture problem"):
+                    "Wrong-password photos", "Full secure mode", "Last capture problem"):
             self.rows[key] = QLabel()
             self.rows[key].setTextInteractionFlags(Qt.TextSelectableByMouse)
             self.rows[key].setWordWrap(True)
@@ -266,6 +309,7 @@ class StatusPage(QWidget):
             "IR camera (Howdy)": system.howdy_device() or "not configured",
             "RGB camera": s["camera"] or "not chosen",
             "Wrong-password photos": "on" if store.photos_enabled(s) else "off",
+            "Full secure mode": f"on, every {store.secure_interval(s)} s" if s["full_secure"] else "off",
             "Last capture problem": (f"{problems[0]['meta']['error']} ({local_time(problems[0]['time'])})"
                                      if problems else "none"),
         }
@@ -283,11 +327,11 @@ class StatusPage(QWidget):
         self.check.setEnabled(True)
 
 
-PAGES = [AttemptsPage, StatusPage, SettingsPage]
+PAGES = [AttemptsPage, StrangersPage, StatusPage, SettingsPage]
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, since):
+    def __init__(self, since, kind="attempts"):
         super().__init__()
         self.setWindowTitle("Presence Guard")
         self.menu = QListWidget()
@@ -295,7 +339,7 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         for page in PAGES:
             self.menu.addItem(page.title)
-            self.pages.addWidget(page(since) if page is AttemptsPage else page())
+            self.pages.addWidget(page(since if getattr(page, "kind", None) == kind else None))
         self.menu.currentRowChanged.connect(self.show_page)
         self.menu.setCurrentRow(0)
         body = QWidget()
@@ -307,7 +351,6 @@ class MainWindow(QMainWindow):
 
     def open_with(self, since, kind="attempts"):
         """Show the window again for a later launch, with that launch's page and --since."""
-        # Falls back to attempts while no page has this kind (the Strangers page arrives later).
         cls = next((c for c in PAGES if getattr(c, "kind", None) == kind), AttemptsPage)
         page = self.pages.widget(PAGES.index(cls))
         page.since = since
@@ -341,7 +384,7 @@ def main(since=None, page="attempts"):
         other.disconnectFromServer()
         return 0
     store.prune()
-    window = MainWindow(since if page == "attempts" else None)
+    window = MainWindow(since, page)
     server = QLocalServer(window)
     server.setSocketOptions(QLocalServer.UserAccessOption)
     QLocalServer.removeServer(SOCKET)  # a socket file left by a crashed instance would block listen()

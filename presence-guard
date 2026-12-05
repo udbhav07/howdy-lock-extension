@@ -396,7 +396,15 @@ class SecureGuard:
             return
         thread, record = self.record
         self.record = None
-        thread.join()  # the photos take a few seconds; the screen is already locked
+        thread.join(15)  # the photos take a few seconds; the screen is already locked
+        if thread.is_alive():  # the camera hangs: tag it whenever it finishes, without holding up the loop
+            threading.Thread(target=self.tag, args=(thread, record), daemon=True).start()
+        else:
+            self.tag(thread, record)
+
+    @staticmethod
+    def tag(thread, record):
+        thread.join()
         meta = store.read_meta(record["path"]) if "path" in record else None
         if meta is not None:
             meta["locked"] = True

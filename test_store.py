@@ -99,6 +99,20 @@ class StoreTest(unittest.TestCase):
             f.write("{half written")
         self.assertEqual(store.settings(), store.DEFAULTS)
 
+    def test_password_right_passes_wrong_fails_and_salt_differs(self):
+        a, b = store.password_record("hunter2"), store.password_record("hunter2")
+        self.assertTrue(store.check_password(a, "hunter2"))
+        self.assertFalse(store.check_password(a, "hunter3"))
+        self.assertNotEqual(a, b)
+
+    def test_missing_or_malformed_password_record_fails(self):
+        for record in (None, {}, {"salt": "zz", "hash": "00"}, {"salt": "00"}, "x"):
+            self.assertFalse(store.check_password(record, "x"), record)
+
+    def test_settings_file_is_private(self):
+        store.save_settings({"cover_password": store.password_record("pw")})
+        self.assertEqual(stat.S_IMODE(os.stat(store.settings_file()).st_mode), 0o600)
+
     def test_atomic_write_leaves_no_temp_file(self):
         store.save_settings({"keep_days": 3})
         folder = os.path.dirname(store.settings_file())

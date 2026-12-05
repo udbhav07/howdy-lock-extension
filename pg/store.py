@@ -9,6 +9,8 @@ The only module that knows paths and file formats. Paths are resolved on every c
       1.jpg … k.jpg, meta.json                created/updated by the worker; UI and prune delete
 """
 import calendar
+import hashlib
+import hmac
 import json
 import os
 import shutil
@@ -16,7 +18,8 @@ import time
 
 DEFAULTS = {"wrong_password_photos": True, "camera": None, "keep_days": 30,
             "no_autolock": True, "no_autolock_for": "owner",  # "owner" or "anyone"
-            "full_secure": False, "secure_interval": 10}
+            "full_secure": False, "secure_interval": 10,
+            "cover_password": None}  # None, or {"salt": hex, "hash": hex} (scrypt)
 BURST_GAP = 10        # a failure this soon after the last one joins the same attempt
 BURST_MAX = 120       # ...unless the attempt started this long ago
 TYPO_WINDOW = 20      # failures this close before your unlock are labeled "probably you"
@@ -73,12 +76,14 @@ def private_dir(path):
     return path
 
 
-def atomic_write(path, text):
+def atomic_write(path, text, mode=None):
     """Readers never see a half-written file: write a temp file next to it, then rename."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.tmp-{os.getpid()}"
     with open(tmp, "w") as f:
         f.write(text)
+    if mode is not None:
+        os.chmod(tmp, mode)
     _own(tmp)
     os.replace(tmp, path)
 
@@ -100,7 +105,24 @@ def settings():
 
 
 def save_settings(values):
-    atomic_write(settings_file(), json.dumps({**settings(), **values}, indent=2))
+    atomic_write(settings_file(), json.dumps({**settings(), **values}, indent=2), mode=0o600)  # holds the password hash
+
+
+def _scrypt(password, salt):
+    return hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1, dklen=32)
+
+
+def password_record(password):
+    salt = os.urandom(16)
+    return {"salt": salt.hex(), "hash": _scrypt(password, salt).hex()}
+
+
+def check_password(record, password):
+    try:
+        salt, want = bytes.fromhex(record["salt"]), bytes.fromhex(record["hash"])
+    except (TypeError, KeyError, ValueError):
+        return False  # no password set, or a damaged record
+    return hmac.compare_digest(_scrypt(password, salt), want)
 
 
 def photos_enabled(s):

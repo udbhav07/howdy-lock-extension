@@ -12,6 +12,7 @@ import calendar
 import hashlib
 import hmac
 import json
+import math
 import os
 import shutil
 import time
@@ -291,9 +292,11 @@ def secure_state():
     return {"strangers": 0, "nobodies": 0, "cover_since": None, "last": None}
 
 
-def secure_dismissed(state):
-    """The cover was dismissed by hand; `last` is the look that finished after that: uncover only for the owner."""
-    return "uncover" if state["last"] == "owner" else "lock"
+def cover_seconds_left(state, now):
+    """Countdown to restart a pushed-away cover with: whole seconds left, rounded up, never below 0."""
+    if state["cover_since"] is None:
+        return COVER_SECONDS
+    return max(0, math.ceil(COVER_SECONDS - (now - state["cover_since"])))
 
 
 def secure_expired(state, now):

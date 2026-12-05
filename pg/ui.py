@@ -544,9 +544,9 @@ class CoverWindow(QWidget):
 class Cover:
     """One CoverWindow per screen, a display-only countdown, and the exit rules."""
 
-    def __init__(self, app):
+    def __init__(self, app, seconds=store.COVER_SECONDS, tries=3):
         self.app = app
-        self.remaining = store.COVER_SECONDS
+        self.remaining = seconds
         self.checking = False  # a verify is running (until "Not recognised" is shown)
         self.check_timer = QTimer(app)
         self.check_timer.setSingleShot(True)
@@ -558,7 +558,7 @@ class Cover:
         self.message_timer.timeout.connect(self.clear_message)
         self.message = None  # a status that replaces the countdown text
         self.password = store.settings()["cover_password"]  # read once, when the cover goes up
-        self.tries = 3  # wrong passwords left on this cover
+        self.tries = tries  # wrong passwords left on this cover
         self.owner = False  # the password was right: the daemon is closing us
         self.was_active = False
         self.terminating = False
@@ -634,6 +634,7 @@ class Cover:
                 window.field.setEnabled(False)
             return self.render()
         self.tries -= 1
+        print("wrong", flush=True)  # the daemon carries the tries over to a restarted cover
         for window in self.windows:
             window.field.clear()
             window.field.setVisible(self.tries > 0)
@@ -655,10 +656,10 @@ class Cover:
         self.render()
 
 
-def cover_main():
-    """Cover every screen until the daemon sends SIGTERM (exit 0) or the cover is dismissed (exit 3)."""
+def cover_main(seconds=store.COVER_SECONDS, tries=3):
+    """Cover every screen until the daemon sends SIGTERM (exit 0) or the cover is pushed away (exit 3)."""
     app = QApplication(sys.argv[:1])
-    cover = Cover(app)
+    cover = Cover(app, seconds, tries)
     signal.signal(signal.SIGTERM, lambda *_: cover.terminate())
     wake = QTimer(app)  # lets Python run its signal handler while Qt's loop is idle
     wake.timeout.connect(lambda: None)

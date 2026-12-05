@@ -5,7 +5,7 @@
 1. **No auto-lock while you're at the screen.** Just before KDE's idle lock fires, it checks the IR camera. If you're there, the lock timer restarts. If not, KDE locks as usual.
 2. **Photos of wrong passwords.** A wrong password on the lock or login screen takes 5 photos. When you unlock, a notification shows them.
 3. **Face or password, whichever is first.** The lock screen no longer makes you wait for the face check before you can type.
-4. **Full secure mode.** Keeps the screen on. If someone else sits down while you're away, it covers the screen, warns them, and locks after 30 s. On the cover, press Ctrl+Shift+I to have the camera check that it's you; getting past the cover any other way locks the screen unless the camera has just seen you.
+4. **Full secure mode.** Keeps the screen on. If someone else sits down while you're away, it covers the screen, warns them, and locks after 30 s. On the cover, press Ctrl+Shift+I to have the camera check that it's you; if the cover is pushed away (Alt+Tab, Meta+D), it comes straight back and the countdown carries on.
 
 ## Install
 

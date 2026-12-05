@@ -14,8 +14,8 @@ and photograph whoever types a wrong password on the lock screen.
                         passwords on the SDDM login screen into OWNER's attempts
   presence-guard ui     open the app (--strangers: the strangers page; --since=NAME: only attempts newer than NAME, as the unlock notification does)
   presence-guard test-cover  ask the running service to raise a real cover now (full secure mode on, screen unlocked)
-  presence-guard cover  (started by the daemon) full-screen cover on every monitor; exit 0 when
-                        terminated, 3 when dismissed
+  presence-guard cover [--seconds=N] [--tries=N]  (started by the daemon) full-screen cover on every monitor; exit 0 when
+                        terminated, 3 when pushed away (the daemon brings it back)
 
 Outside full secure mode presence-guard never locks anything itself: if it isn't you, KDE simply locks on
 schedule. In full secure mode it covers the screen for a stranger and locks if they stay (SecureGuard).
@@ -40,6 +40,7 @@ from pg import store  # noqa: E402
 from pg.system import kde_lock_seconds  # noqa: E402
 
 LOOK_SECONDS = 3     # how long to look per check
+COVER_TRIES = 3      # wrong cover passwords per stranger
 VERIFY_SECONDS = 5   # the look after Ctrl+Shift+I on the cover
 LEAD_SECONDS = 15    # check this long before KDE's auto-lock (model loading + LOOK_SECONDS)
 DARK_MEAN = 10       # skip near-black frames (IR emitter still warming up)
@@ -279,6 +280,9 @@ class SecureGuard:
         self.password_ok = threading.Event()  # the cover got the right password: close it like an owner sighting
         self.state = store.secure_state()
         self.cover = None                # the `presence-guard cover` process while it's up
+        self.wrong = 0                   # wrong cover passwords so far for this stranger
+        self.revived = float("-inf")     # monotonic time of the last restart of a pushed-away cover
+        self.reader = None               # the thread reading the cover's stdout
         self.record = None               # (photo thread, {"path": ...}) for the current stranger
         self.due = 0                     # monotonic time of the next look when no cover is up
         self.inhibitor = None            # kde-inhibit, held while the mode is on and the screen unlocked
@@ -347,15 +351,11 @@ class SecureGuard:
         seen = look(self.stop, seconds)
         if self.uncover_on_password(s):  # before any lock decision, so a deadline lock can't win
             return
-        if seen is None:
-            return  # stopped by a lock or Ctrl+Shift+I: the next round looks again
-        if self.cover and self.cover.poll() is not None:  # dismissed (we never let a cover we closed get here)
-            self.state["last"] = seen  # this look, finished after the dismissal, decides
-            self.act(store.secure_dismissed(self.state), s)
-        else:
+        if seen is not None:  # None: stopped by a lock or Ctrl+Shift+I, the next round looks again
             self.act(store.secure_step(self.state, seen, time.monotonic()), s)
             if seen == "busy" and self.cover:
                 self.wait(0.5)  # "busy" returns at once: don't scan /proc back to back
+        self.revive_cover()  # after the step: an uncover or lock has already closed it
 
     def open_test_cover(self):
         self.state = {**store.secure_state(), "cover_since": time.monotonic()}  # a stranger just confirmed; no look yet
@@ -366,18 +366,15 @@ class SecureGuard:
         """A test cover: no regular looks (the owner would close it at once); the deadline still locks for real."""
         if store.secure_expired(self.state, time.monotonic()):
             return self.act("lock", s)
-        if self.cover.poll() is not None:  # got past the cover: the latest verify look (or none) decides
-            return self.act(store.secure_dismissed(self.state), s)
+        self.revive_cover()
         if not self.verify.is_set():
             return self.wait(0.5)  # short steps: the deadline and Ctrl+Shift+I stay prompt
         self.verify.clear()
         seen = look(self.stop, VERIFY_SECONDS)
         if self.uncover_on_password(s) or seen is None:
             return
-        if self.cover.poll() is not None:  # dismissed during the look: this look decides
-            self.state["last"] = seen
-            return self.act(store.secure_dismissed(self.state), s)
         self.act(store.secure_test_step(self.state, seen, time.monotonic()), s)
+        self.revive_cover()
 
     def uncover_on_password(self, s):
         if not self.password_ok.is_set():
@@ -414,14 +411,30 @@ class SecureGuard:
             record = {}
             self.record = (threading.Thread(target=self.photograph, args=(time.time(), record), daemon=True), record)
             self.record[0].start()
-        self.cover = subprocess.Popen([ME, "cover"], stdout=subprocess.PIPE, text=True)
-        threading.Thread(target=self.read_cover, args=(self.cover,), daemon=True).start()
+        self.start_cover(store.COVER_SECONDS, COVER_TRIES)
+
+    def start_cover(self, seconds, tries):
+        self.cover = subprocess.Popen([ME, "cover", f"--seconds={seconds}", f"--tries={tries}"],
+                                      stdout=subprocess.PIPE, text=True)
+        self.reader = threading.Thread(target=self.read_cover, args=(self.cover,), daemon=True)
+        self.reader.start()
+
+    def revive_cover(self):
+        """The cover exited by itself (pushed away): bring it back, same stranger, same countdown and tries."""
+        now = time.monotonic()
+        if not self.cover or self.cover.poll() is None or now - self.revived < 1:
+            return  # at most one a second, so a cover that can't get focus doesn't spin
+        self.revived = now
+        self.reader.join(1)  # let it read the old cover's last "wrong" lines first
+        self.start_cover(store.cover_seconds_left(self.state, now), max(0, COVER_TRIES - self.wrong))
 
     def read_cover(self, cover):
         for line in cover.stdout:
             if line.strip() == "verify" and cover is self.cover:
                 self.verify.set()
                 self.stop.set()
+            elif line.strip() == "wrong" and cover is self.cover:
+                self.wrong += 1
             elif line.strip() == "owner" and cover is self.cover:
                 self.password_ok.set()
                 self.stop.set()
@@ -431,6 +444,7 @@ class SecureGuard:
     def close_cover(self):
         cover, self.cover = self.cover, None
         self.testing = False
+        self.wrong = 0
         self.verify.clear()
         self.password_ok.clear()
         end(cover)
@@ -575,9 +589,13 @@ if __name__ == "__main__":
         from pg import ui
         since = next((a.split("=", 1)[1] for a in mode[1:] if a.startswith("--since=")), None)
         sys.exit(ui.main(since, "strangers" if "--strangers" in mode[1:] else "attempts"))
-    if mode == ["cover"]:
+    if mode[:1] == ["cover"]:
+        opts = [a.partition("=") for a in mode[1:]]
+        if any(k not in ("--seconds", "--tries") or not v.isdigit() for k, _, v in opts):
+            print(__doc__, file=sys.stderr)
+            sys.exit(2)
         from pg import ui
-        sys.exit(ui.cover_main())
+        sys.exit(ui.cover_main(**{k[2:]: int(v) for k, _, v in opts}))
     if mode == ["test-cover"]:
         if not store.settings().get("full_secure"):
             sys.exit("Turn on Full secure mode in Settings first.")

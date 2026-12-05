@@ -270,18 +270,13 @@ class StoreTest(unittest.TestCase):
             self.assertEqual(store.secure_step(state, last, T0 + 3 + 29), "wait")
             self.assertEqual(store.secure_step(state, last, T0 + 3 + 30), "lock")
 
-    def test_dismissing_look_decides(self):
-        # The daemon's sequence: cover up, the cover is dismissed, the look in progress finishes and is set as last.
-        for seen, want in (("owner", "uncover"), ("stranger", "lock"), ("nobody", "lock"), ("busy", "lock")):
-            state, out = self.run_looks(["stranger", "stranger"])
-            self.assertEqual(out[-1], "cover")
-            state["last"] = seen
-            self.assertEqual(store.secure_dismissed(state), want, seen)
-
-    def test_dismissed_without_owner_locks(self):
-        for last in ("stranger", "nobody", "busy"):
-            state, _ = self.run_looks(["stranger", "stranger", last])
-            self.assertEqual(store.secure_dismissed(state), "lock", last)
+    def test_cover_seconds_left(self):
+        state = store.secure_state()
+        self.assertEqual(store.cover_seconds_left(state, T0), store.COVER_SECONDS)  # no cover yet
+        state["cover_since"] = T0
+        self.assertEqual(store.cover_seconds_left(state, T0 + 0.2), store.COVER_SECONDS)  # rounded up
+        self.assertEqual(store.cover_seconds_left(state, T0 + 12), store.COVER_SECONDS - 12)
+        self.assertEqual(store.cover_seconds_left(state, T0 + 100), 0)
 
     def test_expired_after_cover_seconds(self):
         state = store.secure_state()

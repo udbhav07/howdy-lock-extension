@@ -1,10 +1,11 @@
 # howdy-lock-extension
 
-`presence-guard` adds three things to KDE Plasma with [Howdy](https://github.com/boltgolt/howdy):
+`presence-guard` adds four things to KDE Plasma with [Howdy](https://github.com/boltgolt/howdy):
 
 1. **No auto-lock while you're at the screen.** Just before KDE's idle lock fires, it checks the IR camera. If you're there, the lock timer restarts. If not, KDE locks as usual.
 2. **Photos of wrong passwords.** A wrong password on the lock or login screen takes 5 photos. When you unlock, a notification shows them.
 3. **Face or password, whichever is first.** The lock screen no longer makes you wait for the face check before you can type.
+4. **Full secure mode.** Keeps the screen on. If someone else sits down while you're away, it covers the screen, warns them, and locks after 30 s.
 
 ## Install
 
@@ -29,8 +30,9 @@ Open **Presence Guard** from the app menu, or run `presence-guard ui`.
 | Page | What's there |
 |---|---|
 | **Wrong passwords** | Every attempt with its time and photos. Delete removes one. Attempts within 20 s of your own unlock are tagged "Probably you". |
+| **Strangers** | Everyone full secure mode caught at your screen while you were away, with their photos and a "Locked" tag if it locked. Delete removes one. |
 | **Status** | Which services are running, the cameras, and a "Check camera now" button. |
-| **Settings** | **No auto-lock** on/off, and who keeps the screen unlocked: only you, or anyone in front of the camera. **Wrong-password photos** on/off and which camera takes them. How many days to keep attempts (default 30, 0 = forever). |
+| **Settings** | **No auto-lock** on/off, and who keeps the screen unlocked: only you, or anyone in front of the camera. **Wrong-password photos** on/off and which camera takes them. How many days to keep attempts (default 30, 0 = forever). **Full secure mode** on/off and how often it checks (5 s to 2 min). |
 
 Settings take effect immediately. Photos are stored in `~/.local/share/presence-guard/`, readable only by your account.
 
@@ -48,6 +50,7 @@ presence-guard ui      # open the app
 - An empty password counts as a wrong one.
 - If `pam_faillock` locks the account, later attempts aren't photographed.
 - While any app holds a camera open, auto-lock is skipped. Meta+L still locks.
+- Full secure mode turns the IR camera on for 3 s every check (about 30 % of the time at 10 s, 60 % at 5 s), and checks pause while any camera is in use.
 
 ## Uninstall
 

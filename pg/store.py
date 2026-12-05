@@ -19,6 +19,7 @@ DEFAULTS = {"wrong_password_photos": True, "camera": None, "keep_days": 30,
 BURST_GAP = 10        # a failure this soon after the last one joins the same attempt
 BURST_MAX = 120       # ...unless the attempt started this long ago
 TYPO_WINDOW = 20      # failures this close before your unlock are labeled "probably you"
+COVER_SECONDS = 30   # the cover's displayed countdown; the daemon owns the real deadline
 NAME_FORMAT = "%Y-%m-%d_%H-%M-%S"
 SKIP_SUFFIXES = (".partial", ".deleting")
 

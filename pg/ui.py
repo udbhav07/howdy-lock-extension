@@ -2,11 +2,12 @@
 import getpass
 import json
 import os
+import signal
 import sys
 import time
 
 from PySide6.QtCore import QEvent, QFileSystemWatcher, QProcess, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QImageReader, QPixmap
+from PySide6.QtGui import QDesktopServices, QImageReader, QKeySequence, QPixmap, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
                                QListWidget, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSpinBox,
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, 
 
 from pg import store, system
 
+COVER_FOCUS_GRACE_MS = 2000  # the cover must be active this soon after showing, else it was never really in front
 THUMB = QSize(104, 78)  # five fit beside each other in the default window
 SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "presence-guard")
 # A full path, so the socket is per user (a bare name would be shared in /tmp).
@@ -363,4 +365,93 @@ def main(since=None):
 
     server.newConnection.connect(receive)
     window.show()
+    return app.exec()
+
+
+class CoverWindow(QWidget):
+    """Black full-screen cover for one monitor. Exit code 3 means dismissed; 0 only comes from SIGTERM."""
+
+    def __init__(self, cover):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.cover = cover
+        self.setStyleSheet("background: black; color: white;")
+        self.label = QLabel(alignment=Qt.AlignCenter, wordWrap=True)
+        font = self.label.font()
+        font.setPointSize(28)
+        self.label.setFont(font)
+        QVBoxLayout(self).addWidget(self.label)
+        QShortcut(QKeySequence("Ctrl+Shift+I"), self).activated.connect(cover.verify)
+
+    def closeEvent(self, event):
+        self.cover.dismiss()
+        super().closeEvent(event)
+
+
+class Cover:
+    """One CoverWindow per screen, a display-only countdown, and the exit rules."""
+
+    def __init__(self, app):
+        self.app = app
+        self.remaining = store.COVER_SECONDS
+        self.message = None  # a status that replaces the countdown text
+        self.was_active = False
+        self.terminating = False
+        self.windows = [CoverWindow(self) for _ in app.screens()]
+        for window, screen in zip(self.windows, app.screens()):
+            window.setScreen(screen)
+            window.showFullScreen()
+        self.render()
+        tick = QTimer(app)
+        tick.timeout.connect(self.tick)
+        tick.start(1000)
+        QTimer.singleShot(COVER_FOCUS_GRACE_MS, lambda: self.was_active or self.dismiss())
+        app.applicationStateChanged.connect(self.state_changed)
+
+    def render(self):
+        text = self.message or ("Locking\u2026" if self.remaining <= 0 else f"Locking in {self.remaining} s")
+        for window in self.windows:
+            window.label.setText(f"The owner of this laptop is away.\nPlease step back.\n\n{text}")
+
+    def tick(self):
+        self.remaining = max(0, self.remaining - 1)
+        self.render()
+
+    def state_changed(self, state):
+        if state == Qt.ApplicationActive:
+            self.was_active = True
+        elif self.was_active:
+            self.dismiss()
+
+    def dismiss(self):
+        if not self.terminating:  # closing windows during a SIGTERM exit must not become exit 3
+            self.app.exit(3)
+
+    def terminate(self):
+        self.terminating = True
+        self.app.exit(0)
+
+    def verify(self):
+        print("verify", flush=True)
+        self.message = "Checking\u2026 look at the camera"
+        self.render()
+        QTimer.singleShot(6000, self.not_recognised)
+
+    def not_recognised(self):
+        self.message = "Not recognised"
+        self.render()
+        QTimer.singleShot(2000, self.clear_message)
+
+    def clear_message(self):
+        self.message = None
+        self.render()
+
+
+def cover_main():
+    """Cover every screen until the daemon sends SIGTERM (exit 0) or the cover is dismissed (exit 3)."""
+    app = QApplication(sys.argv[:1])
+    cover = Cover(app)
+    signal.signal(signal.SIGTERM, lambda *_: cover.terminate())
+    wake = QTimer(app)  # lets Python run its signal handler while Qt's loop is idle
+    wake.timeout.connect(lambda: None)
+    wake.start(200)
     return app.exec()

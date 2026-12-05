@@ -9,7 +9,7 @@ import time
 
 from PySide6.QtCore import QEvent, QFileSystemWatcher, QProcess, QSize, Qt, QTimer, QUrl
 import shiboken6
-from PySide6.QtGui import QColor, QDesktopServices, QImageReader, QKeySequence, QPainter, QPixmap, QRegion, QShortcut
+from PySide6.QtGui import QColor, QDesktopServices, QImageReader, QKeySequence, QPainter, QPalette, QPixmap, QRegion, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSpinBox,
@@ -26,6 +26,39 @@ SOCKET = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", f"presence-gu
 
 def local_time(epoch):
     return time.strftime("%a %d %b %Y, %H:%M:%S", time.localtime(epoch))
+
+
+class Switch(QCheckBox):
+    """An on/off switch: a QCheckBox (same signals and state) drawn as a sliding toggle with its text on the right."""
+    W, H = 40, 22
+
+    def sizeHint(self):
+        text = self.fontMetrics().size(0, self.text())
+        return QSize(self.W + 8 + text.width(), max(self.H, text.height()) + 4)
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        pal = self.palette()
+        y = (self.height() - self.H) // 2
+        on = self.isChecked()
+        track = pal.highlight().color() if on else pal.mid().color()
+        if not self.isEnabled():
+            track.setAlpha(90)
+        p.setPen(Qt.NoPen)
+        p.setBrush(track)
+        p.drawRoundedRect(0, y, self.W, self.H, self.H / 2, self.H / 2)
+        p.setBrush(pal.base().color() if self.isEnabled() else pal.window().color())
+        p.drawEllipse(self.W - self.H + 3 if on else 3, y + 3, self.H - 6, self.H - 6)
+        p.setPen(pal.color(QPalette.Disabled if not self.isEnabled() else QPalette.Active, QPalette.WindowText))
+        p.drawText(self.rect().adjusted(self.W + 8, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, self.text())
+        if self.hasFocus():
+            p.setPen(pal.highlight().color())
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(0, y, self.W, self.H, self.H / 2, self.H / 2)
 
 
 def heading(text):
@@ -180,7 +213,7 @@ class SettingsPage(QWidget):
 
     def __init__(self, since=None):
         super().__init__()
-        self.enabled = QCheckBox("Take photos on wrong password")
+        self.enabled = Switch("Take photos on wrong password")
         self.camera = QComboBox()
         self.keep = QSpinBox(minimum=0, maximum=3650, suffix=" days")
         self.keep.setSpecialValueText("keep forever")
@@ -190,12 +223,12 @@ class SettingsPage(QWidget):
         storage.setWordWrap(True)
         storage.setEnabled(False)
 
-        self.no_autolock = QCheckBox("No auto-lock while someone is in front of the IR camera")
+        self.no_autolock = Switch("No auto-lock while someone is in front of the IR camera")
         self.autolock_for = QComboBox()
         self.autolock_for.addItem("Only when you (the owner) are present", "owner")
         self.autolock_for.addItem("When anyone is present", "anyone")
 
-        self.full_secure = QCheckBox("Full secure mode: keep the screen on, cover and lock it only for a stranger")
+        self.full_secure = Switch("Full secure mode: keep the screen on, cover and lock it only for a stranger")
         self.secure_every = QComboBox()
         for seconds in store.SECURE_INTERVALS:
             self.secure_every.addItem(SECURE_LABELS[seconds], seconds)

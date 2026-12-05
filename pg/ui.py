@@ -476,7 +476,7 @@ def main(since=None, page="attempts"):
 
 KWINDOWSYSTEM = "libKF6WindowSystem.so.6"
 BLUR_BEHIND = 7  # KWindowEffects::BlurBehind (kwindoweffects.h)
-TINT = QColor(0, 0, 0, 178)  # about 70 % dark over the blur
+TINT = QColor(0, 0, 0, 1)  # no darkening: KDE's blur alone hides the screen (strength: Desktop Effects > Blur)
 
 
 def kde_effects():
@@ -510,7 +510,7 @@ def blur_behind(window):
 
 
 class CoverWindow(QWidget):
-    """Full-screen cover for one monitor: blurred and dark where KDE can blur, else solid black.
+    """Full-screen cover for one monitor: KDE's blur of the screen behind where it can, else solid black.
     Exit code 3 means dismissed; 0 only comes from SIGTERM."""
 
     def __init__(self, cover, see_through):
@@ -519,16 +519,19 @@ class CoverWindow(QWidget):
         self.set_see_through(see_through)
         self.setStyleSheet("color: white;")
         self.label = QLabel(alignment=Qt.AlignCenter, wordWrap=True)
+        self.label.setStyleSheet("background: rgba(0, 0, 0, 150); border-radius: 18px; padding: 28px 48px;")
         font = self.label.font()
         font.setPointSize(28)
         self.label.setFont(font)
         layout = QVBoxLayout(self)
-        layout.addWidget(self.label)
+        layout.addStretch()
+        layout.addWidget(self.label, alignment=Qt.AlignCenter)  # a dark box behind the text only: readable on any screen
         self.field = QLineEdit(echoMode=QLineEdit.Password, alignment=Qt.AlignCenter, fixedWidth=360)
         self.field.setStyleSheet("background: #333; color: white; font-size: 20px; padding: 6px;")
         self.field.hide()
         self.field.returnPressed.connect(lambda: cover.submit(self.field.text()))
         layout.addWidget(self.field, alignment=Qt.AlignCenter)
+        layout.addStretch()
         shortcut = QShortcut(QKeySequence("Ctrl+Shift+I"), self)
         shortcut.setAutoRepeat(False)
         shortcut.activated.connect(cover.verify)

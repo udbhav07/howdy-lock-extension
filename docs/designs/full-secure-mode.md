@@ -169,8 +169,9 @@ at once (KDE gives a new window focus) with the seconds left and the wrong-passw
 process.
 
 **Cover look** (owner, 2026-12-06): not plain black. The windows are see-through with KDE's own blur behind them
-(KWindowEffects.enableBlurBehind via libKF6WindowSystem, called with ctypes on the cover's QWindow) plus a dark tint,
-about 90 % hidden. If KDE's blur isn't available (`KWindowEffects.isEffectAvailable(BlurBehind)` is false, the library
+(KWindowEffects.enableBlurBehind via libKF6WindowSystem, called with ctypes on the cover's QWindow) with no darkening (owner,
+2026-12-06: blur only); a dark box sits behind the text alone. The blur strength is KDE's own setting (Desktop
+Effects > Blur); the owner picked 3 of 15 ("20 %"). If KDE's blur isn't available (`KWindowEffects.isEffectAvailable(BlurBehind)` is false, the library
 is missing, or the platform isn't Wayland), the cover stays solid black: a see-through cover without blur would show the
 screen.
 

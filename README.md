@@ -3,9 +3,11 @@
 `presence-guard` adds four things to KDE Plasma with [Howdy](https://github.com/boltgolt/howdy):
 
 1. **No auto-lock while you're at the screen.** Just before KDE's idle lock fires, it checks the IR camera. If you're there, the lock timer restarts. If not, KDE locks as usual.
-2. **Photos of wrong passwords.** A wrong password on the lock or login screen takes 5 photos. When you unlock, a notification shows them.
-3. **Face or password, whichever is first.** The lock screen no longer makes you wait for the face check before you can type.
-4. **Full secure mode.** Keeps the screen on. If someone else sits down while you're away, it covers the screen, warns them, and locks after 30 s. On the cover, press Ctrl+Shift+I to have the camera check that it's you, or type your cover password; if the cover is pushed away (Alt+Tab, Meta+D), it comes straight back and the countdown carries on.
+2. **Full secure mode.** Keeps the screen on. If someone else sits down while you're away, it covers the screen, warns them, and locks after 30 s. On the cover, press Ctrl+Shift+I to have the camera check that it's you, or type your cover password; if the cover is pushed away (Alt+Tab, Meta+D), it comes straight back and the countdown carries on.
+3. **Photos.** Each time, 5 photos are taken and shown in a notification when you next unlock:
+   - **Wrong passwords:** whoever types a wrong password on the lock or login screen.
+   - **Strangers:** whoever full secure mode finds in front of the camera while you're away.
+4. **Face or password, whichever is first.** The lock screen no longer makes you wait for the face check before you can type.
 
 <p align="center"><img src="docs/images/cover.jpg" width="520" alt="Full secure mode: the blurred cover with its countdown on a laptop"></p>
 

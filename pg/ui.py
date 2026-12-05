@@ -1,4 +1,5 @@
 """Presence Guard app: a sidebar menu of pages. Add a page by writing a QWidget class and listing it in PAGES."""
+import ctypes
 import getpass
 import json
 import os
@@ -7,7 +8,8 @@ import sys
 import time
 
 from PySide6.QtCore import QEvent, QFileSystemWatcher, QProcess, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QImageReader, QKeySequence, QPixmap, QShortcut
+import shiboken6
+from PySide6.QtGui import QColor, QDesktopServices, QImageReader, QKeySequence, QPainter, QPixmap, QRegion, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSpinBox,
@@ -438,13 +440,46 @@ def main(since=None, page="attempts"):
     return app.exec()
 
 
-class CoverWindow(QWidget):
-    """Black full-screen cover for one monitor. Exit code 3 means dismissed; 0 only comes from SIGTERM."""
+KWINDOWSYSTEM = "libKF6WindowSystem.so.6"
+BLUR_BEHIND = 7  # KWindowEffects::BlurBehind (kwindoweffects.h)
+TINT = QColor(0, 0, 0, 178)  # about 70 % dark over the blur
 
-    def __init__(self, cover):
+
+def kde_effects():
+    """libKF6WindowSystem if KDE's blur is usable here, else None. ctypes: KF6 has no Python bindings."""
+    if QApplication.platformName() != "wayland":
+        return None
+    try:
+        lib = ctypes.CDLL(KWINDOWSYSTEM)
+        available = lib._ZN14KWindowEffects17isEffectAvailableENS_6EffectE
+        available.argtypes, available.restype = [ctypes.c_int], ctypes.c_bool
+        lib._ZN14KWindowEffects16enableBlurBehindEP7QWindowbRK7QRegion
+    except (OSError, AttributeError):
+        return None
+    return lib if available(BLUR_BEHIND) else None
+
+
+def blur_behind(window):
+    """Ask KDE to blur what is behind `window` (needs its native handle: call after show). False if it can't."""
+    lib = kde_effects()
+    if not lib or not window.windowHandle():
+        return False
+    enable = lib._ZN14KWindowEffects16enableBlurBehindEP7QWindowbRK7QRegion
+    enable.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_void_p]
+    region = QRegion()  # empty = the whole window
+    enable(shiboken6.getCppPointer(window.windowHandle())[0], True, shiboken6.getCppPointer(region)[0])
+    return True
+
+
+class CoverWindow(QWidget):
+    """Full-screen cover for one monitor: blurred and dark where KDE can blur, else solid black.
+    Exit code 3 means dismissed; 0 only comes from SIGTERM."""
+
+    def __init__(self, cover, see_through):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.cover = cover
-        self.setStyleSheet("background: black; color: white;")
+        self.set_see_through(see_through)
+        self.setStyleSheet("color: white;")
         self.label = QLabel(alignment=Qt.AlignCenter, wordWrap=True)
         font = self.label.font()
         font.setPointSize(28)
@@ -459,6 +494,13 @@ class CoverWindow(QWidget):
         shortcut = QShortcut(QKeySequence("Ctrl+Shift+I"), self)
         shortcut.setAutoRepeat(False)
         shortcut.activated.connect(cover.verify)
+
+    def set_see_through(self, on):
+        self.tint = TINT if on else QColor("black")
+        self.setAttribute(Qt.WA_TranslucentBackground, on)
+
+    def paintEvent(self, event):
+        QPainter(self).fillRect(self.rect(), self.tint)
 
     def closeEvent(self, event):
         self.cover.dismiss()
@@ -486,10 +528,15 @@ class Cover:
         self.owner = False  # the password was right: the daemon is closing us
         self.was_active = False
         self.terminating = False
-        self.windows = [CoverWindow(self) for _ in app.screens()]
+        see_through = kde_effects() is not None  # decided before showing: no see-through frame without blur
+        self.windows = [CoverWindow(self, see_through) for _ in app.screens()]
         for window, screen in zip(self.windows, app.screens()):
             window.setScreen(screen)
             window.showFullScreen()
+            if see_through and not blur_behind(window):
+                window.hide()  # blur failed: re-show as solid black (the attribute needs a new native window)
+                window.set_see_through(False)
+                window.showFullScreen()
         self.render()
         tick = QTimer(app)
         tick.timeout.connect(self.tick)

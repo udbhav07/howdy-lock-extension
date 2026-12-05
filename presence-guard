@@ -13,7 +13,7 @@ and photograph whoever types a wrong password on the lock screen.
   presence-guard sddm-watch OWNER   (root, from presence-guard-sddm@OWNER.service) photograph wrong
                         passwords on the SDDM login screen into OWNER's attempts
   presence-guard ui     open the app (--strangers: the strangers page; --since=NAME: only attempts newer than NAME, as the unlock notification does)
-  presence-guard cover  (started by the daemon) full-screen black cover on every monitor; exit 0 when
+  presence-guard cover  (started by the daemon) full-screen cover on every monitor; exit 0 when
                         terminated, 3 when dismissed
 
 Outside full secure mode presence-guard never locks anything itself: if it isn't you, KDE simply locks on

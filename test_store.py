@@ -181,6 +181,63 @@ class StoreTest(unittest.TestCase):
         self.assertFalse(store.prunable(a, T0 + 100 * 86400 + 30, keep_days=1))
         self.assertTrue(store.prunable(a, T0 + 100 * 86400 + 300, keep_days=1))
 
+    def test_secure_interval_clamps(self):
+        for value, want in ((None, 10), ("abc", 10), (1, 5), (5, 5), (10, 10), (20, 30), (45, 60), (90, 90),
+                            (105, 120), (9999, 120), ("30", 30)):
+            self.assertEqual(store.secure_interval({"secure_interval": value}), want, value)
+
+    def test_idle_should_look(self):
+        self.assertTrue(store.idle_should_look({"no_autolock": True, "full_secure": False}))
+        self.assertFalse(store.idle_should_look({"no_autolock": True, "full_secure": True}))
+        self.assertFalse(store.idle_should_look({"no_autolock": False, "full_secure": False}))
+
+    def run_looks(self, looks, start=T0, gap=3):
+        state, out = store.secure_state(), []
+        for i, seen in enumerate(looks):
+            out.append(store.secure_step(state, seen, start + i * gap))
+        return state, out
+
+    def test_never_covers_without_a_stranger(self):
+        _, out = self.run_looks(["owner", "nobody", "busy", "owner", "nobody"])
+        self.assertEqual(set(out), {"stay"})
+
+    def test_one_stranger_look_only_confirms(self):
+        _, out = self.run_looks(["stranger", "owner", "stranger", "nobody"])
+        self.assertEqual(out, ["confirm", "stay", "confirm", "stay"])
+
+    def test_two_strangers_cover(self):
+        _, out = self.run_looks(["stranger", "stranger"])
+        self.assertEqual(out, ["confirm", "cover"])
+
+    def test_owner_uncovers(self):
+        _, out = self.run_looks(["stranger", "stranger", "owner"])
+        self.assertEqual(out[-1], "uncover")
+
+    def test_cover_closes_after_two_nobody(self):
+        _, out = self.run_looks(["stranger", "stranger", "nobody", "stranger", "nobody", "nobody"])
+        self.assertEqual(out[2:], ["wait", "wait", "wait", "uncover"])
+
+    def test_locks_at_30s_if_stranger_or_busy(self):
+        for last in ("stranger", "busy"):
+            state, out = self.run_looks(["stranger", "stranger"])
+            self.assertEqual(store.secure_step(state, last, T0 + 3 + 29), "wait")
+            self.assertEqual(store.secure_step(state, last, T0 + 3 + 30), "lock")
+
+    def test_dismissed_with_owner_last_uncovers(self):
+        state, _ = self.run_looks(["stranger", "stranger", "owner"])
+        self.assertEqual(store.secure_dismissed(state), "uncover")
+
+    def test_dismissed_without_owner_locks(self):
+        for last in ("stranger", "nobody", "busy"):
+            state, _ = self.run_looks(["stranger", "stranger", last])
+            self.assertEqual(store.secure_dismissed(state), "lock", last)
+
+    def test_reset(self):
+        state, _ = self.run_looks(["stranger", "stranger"])
+        self.assertEqual(store.secure_step(state, "owner", T0 + 10), "uncover")
+        self.assertIsNone(state["cover_since"])
+        self.assertEqual(store.secure_step(state, "stranger", T0 + 20), "confirm")  # same state: counting starts over
+
 
 if __name__ == "__main__":
     unittest.main()

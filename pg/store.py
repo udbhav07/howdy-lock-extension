@@ -15,11 +15,14 @@ import shutil
 import time
 
 DEFAULTS = {"wrong_password_photos": True, "camera": None, "keep_days": 30,
-            "no_autolock": True, "no_autolock_for": "owner"}  # "owner" or "anyone"
+            "no_autolock": True, "no_autolock_for": "owner",  # "owner" or "anyone"
+            "full_secure": False, "secure_interval": 10}
 BURST_GAP = 10        # a failure this soon after the last one joins the same attempt
 BURST_MAX = 120       # ...unless the attempt started this long ago
 TYPO_WINDOW = 20      # failures this close before your unlock are labeled "probably you"
 COVER_SECONDS = 30   # the cover's displayed countdown; the daemon owns the real deadline
+SECURE_INTERVALS = (5, 10, 30, 60, 90, 120)  # seconds between looks in full secure mode
+CONFIRM_LOOKS = 2     # consecutive stranger looks before the cover goes up
 NAME_FORMAT = "%Y-%m-%d_%H-%M-%S"
 SKIP_SUFFIXES = (".partial", ".deleting")
 
@@ -243,6 +246,59 @@ def prune(now=None):
     for a in attempts():
         if prunable(a, now, keep):
             delete_attempt(a["path"])
+
+
+def secure_interval(s):
+    """Seconds between looks: the nearest allowed value (ties go larger); anything unusable gives 10."""
+    try:
+        v = float(s.get("secure_interval"))
+    except (TypeError, ValueError):
+        return 10
+    return min(SECURE_INTERVALS, key=lambda i: (abs(i - v), -i))
+
+
+def idle_should_look(s):
+    """The idle-time look is the plain no-autolock one; full secure mode does its own looking."""
+    return bool(s.get("no_autolock") and not s.get("full_secure"))
+
+
+def secure_state():
+    return {"strangers": 0, "nobodies": 0, "cover_since": None, "last": None}
+
+
+def secure_dismissed(state):
+    """The cover was dismissed by hand: fine if the owner was the last one seen, otherwise lock."""
+    return "uncover" if state["last"] == "owner" else "lock"
+
+
+def secure_step(state, seen, now):
+    """One full-secure look (seen: owner/stranger/nobody/busy); mutates `state`, returns the action.
+
+    Actions: stay, confirm (stranger, wait for a second look), cover, wait, uncover, lock.
+    """
+    if state["cover_since"] is None:
+        if seen != "stranger":
+            state["strangers"] = 0
+            action = "stay"
+        else:
+            state["strangers"] += 1
+            if state["strangers"] < CONFIRM_LOOKS:
+                action = "confirm"
+            else:
+                state.update(strangers=0, nobodies=0, cover_since=now)
+                action = "cover"
+    elif seen == "owner":
+        action = "uncover"
+    elif seen == "nobody":
+        state["nobodies"] += 1
+        action = "uncover" if state["nobodies"] >= 2 else "wait"
+    else:
+        state["nobodies"] = 0
+        action = "lock" if now - state["cover_since"] >= COVER_SECONDS else "wait"
+    if action in ("uncover", "lock"):
+        state.update(secure_state())
+    state["last"] = seen
+    return action
 
 
 # --- announcing -----------------------------------------------------------------------

@@ -58,7 +58,7 @@ camera for 3 s. "busy" = any camera already in use by another app.
 flowchart TD
     ON(["Full secure mode turned on"]) --> LCK{"Screen locked?"}
     LCK -- "yes" --> PAUSE["Paused: no looks, camera left free for Howdy face unlock"]
-    LCK -- "no" --> WAIT["Waiting: screen stays on and unlocked, KDE auto-lock and sleep held off (activity every 30 s)"]
+    LCK -- "no" --> WAIT["Waiting: screen stays on and unlocked, KDE auto-lock and sleep held off (kde-inhibit held)"]
     PAUSE -- "owner unlocks: counters reset, notification if strangers were recorded" --> WAIT
 
     WAIT -- "every N s (5 s, 10 s, 30 s, 1 min, 1 min 30 s, 2 min) or input after 45 s idle" --> LOOK1["Look"]
@@ -133,8 +133,10 @@ stranger look → `"confirm"` (look again immediately); second → `"cover"`.
 
 **Loop** (`presence-guard`, a thread started in `watch()`), each round:
 1. Re-read settings. Off, or screen locked → sleep 5 s, continue (close any cover).
-2. `report_activity()` at least every 30 s, so KDE's auto-lock **and** sleep timers never fire (works whatever KDE's
-   timeout is; already used by the `idle` mode).
+2. Hold `kde-inhibit --screenSaver --power sleep infinity` while the mode is on and the screen is unlocked; stop it
+   when the mode is off or the screen locks. This blocks KDE's auto-lock **and** sleep. (Changed during the build:
+   `SimulateUserActivity` every 30 s also resets swayidle's idle timer, which would kill the 45 s trigger; measured
+   on the owner's laptop. With kde-inhibit held, swayidle still fires.)
 3. `look()` and act on `secure_step`. Sleep N s, but wake early on the swayidle resume signal.
 
 **Faster looks:** `look()` loads dlib's models and the face encodings on every call. Cache them in the process (load

@@ -208,7 +208,7 @@ class SettingsPage(QWidget):
         form.addRow(self.enabled)
         form.addRow("Camera", self.camera)
         form.addRow("", self.camera_note)
-        form.addRow("Delete attempts older than", self.keep)
+        form.addRow("Delete records older than", self.keep)
         layout = QVBoxLayout(self)
         layout.addWidget(heading("Settings"))
         layout.addLayout(form)
@@ -302,10 +302,11 @@ class StatusPage(QWidget):
         s = store.settings()
         lock = system.kde_lock_seconds()
         problems = [a for a in store.attempts() if a["meta"].get("error")]
+        note = "held off by full secure mode" if s["full_secure"] else "face check runs 15 s before"
         values = {
             "Service": system.service_active(),
             "Login-screen watcher": system.service_active(f"presence-guard-sddm@{getpass.getuser()}", user=False),
-            "KDE auto-lock": f"{lock // 60} min (face check runs 15 s before)" if lock else "off",
+            "KDE auto-lock": f"{lock // 60} min ({note})" if lock else "off",
             "IR camera (Howdy)": system.howdy_device() or "not configured",
             "RGB camera": s["camera"] or "not chosen",
             "Wrong-password photos": "on" if store.photos_enabled(s) else "off",

@@ -490,6 +490,10 @@ def kde_effects():
         lib._ZN14KWindowEffects16enableBlurBehindEP7QWindowbRK7QRegion
     except (OSError, AttributeError):
         return None
+    deadline = time.monotonic() + 1  # KWin's blur global arrives a few Wayland round trips after startup
+    while not available(BLUR_BEHIND) and time.monotonic() < deadline:
+        QApplication.processEvents()
+        time.sleep(0.01)
     return lib if available(BLUR_BEHIND) else None
 
 

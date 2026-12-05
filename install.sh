@@ -17,7 +17,7 @@ fi
 
 # Commands and Python modules we need, each with the Fedora package that provides it.
 declare -A cmd_pkg=([python3]=python3 [swayidle]=swayidle [gdbus]=glib2 [journalctl]=systemd
-  [notify-send]=libnotify [kreadconfig6]=kf6-kconfig [systemd-run]=systemd)
+  [notify-send]=libnotify [kreadconfig6]=kf6-kconfig [systemd-run]=systemd [kde-inhibit]=kde-cli-tools)
 declare -A mod_pkg=([cv2]=python3-opencv [dlib]=python3-dlib [numpy]=python3-numpy [PySide6]=python3-pyside6)
 missing() {
   local c m

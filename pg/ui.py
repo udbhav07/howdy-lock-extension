@@ -1,11 +1,13 @@
 """Presence Guard app: a sidebar menu of pages. Add a page by writing a QWidget class and listing it in PAGES."""
 import getpass
+import json
 import os
 import sys
 import time
 
 from PySide6.QtCore import QEvent, QFileSystemWatcher, QProcess, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QImageReader, QPixmap
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
                                QListWidget, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSpinBox,
                                QStackedWidget, QToolButton, QVBoxLayout, QWidget)
@@ -14,6 +16,8 @@ from pg import store, system
 
 THUMB = QSize(104, 78)  # five fit beside each other in the default window
 SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "presence-guard")
+# A full path, so the socket is per user (a bare name would be shared in /tmp).
+SOCKET = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", f"presence-guard-ui-{os.getuid()}")
 
 
 def local_time(epoch):
@@ -299,6 +303,16 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(body)
         self.resize(900, 600)
 
+    def open_with(self, since):
+        """Show the window again for a later launch, with that launch's --since."""
+        page = self.pages.widget(PAGES.index(AttemptsPage))
+        page.since = since
+        self.menu.setCurrentRow(PAGES.index(AttemptsPage))
+        page.refresh()
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
     def show_page(self, row):
         self.pages.setCurrentIndex(row)
         self.pages.currentWidget().refresh()
@@ -314,7 +328,39 @@ def main(since=None):
     app = QApplication(sys.argv[:1])
     app.setApplicationName("Presence Guard")
     app.setDesktopFileName("presence-guard")
+    # Already open: hand it our --since (JSON keeps None apart from "") and exit.
+    other = QLocalSocket()
+    other.connectToServer(SOCKET)
+    if other.waitForConnected(1000):
+        other.write(json.dumps(since).encode() + b"\n")
+        other.waitForBytesWritten(1000)
+        other.disconnectFromServer()
+        return 0
     store.prune()
     window = MainWindow(since)
+    server = QLocalServer(window)
+    server.setSocketOptions(QLocalServer.UserAccessOption)
+    QLocalServer.removeServer(SOCKET)  # a socket file left by a crashed instance would block listen()
+    if not server.listen(SOCKET):
+        print(f"presence-guard: single-instance socket unavailable: {server.errorString()}", file=sys.stderr)
+
+    def receive():
+        conn = server.nextPendingConnection()
+
+        def read():
+            if conn.canReadLine():
+                try:
+                    since = json.loads(bytes(conn.readLine()).decode())
+                except ValueError:
+                    since = 0
+                if since is None or isinstance(since, str):  # anything else is not from us: ignore it
+                    window.open_with(since)
+                conn.disconnectFromServer()
+
+        conn.readyRead.connect(read)
+        conn.disconnected.connect(conn.deleteLater)
+        read()
+
+    server.newConnection.connect(receive)
     window.show()
     return app.exec()

@@ -43,9 +43,10 @@ back. Locking in 30 s."* with a live countdown. During the 30 s the camera check
   - the Strangers record is kept: a stranger was still seen;
 - nobody seen (stranger left) → cover closes;
 - still a stranger (or busy) at 0 s → lock;
-- the cover loses focus (Alt+Tab, minimize, Meta, desktop switch, click outside) → close it if the latest look (at
-  most ~3 s old) saw the owner, otherwise lock **immediately**. The owner may be there but looking away when the cover
-  comes up, so a dismissal alone must not lock them out (review D1).
+- the cover loses focus (Alt+Tab, minimize, Meta+D, desktop switch, click outside) → **it comes straight back**; it
+  never locks by itself (owner, 2026-12-06: the owner may press a shortcut too). The countdown carries on from where
+  it was, wrong-password tries carry over, and the looks keep deciding as above, so at 0 s it still locks if the
+  stranger is there. This replaces the earlier "lock at once" rule (review D1).
 
 ## At a glance (mode on)
 
@@ -59,9 +60,7 @@ Full secure mode ON → screen stays on, camera checks every N s
         ├── Owner seen, or Ctrl+Shift+I passes (face or cover password) → cover closes
         ├── Stranger leaves (nobody twice)     → cover closes
         ├── Stranger still there at 30 s       → screen locks
-        └── Cover dismissed (Alt+Tab, etc.)
-            ├── Latest look saw owner → cover closes
-            └── Otherwise             → screen locks
+        └── Cover pushed away (Alt+Tab, etc.) → cover comes back, countdown carries on
 ```
 
 ## Every case, as a flow
@@ -105,9 +104,8 @@ flowchart TD
     PASS -- "yes" --> UNCOVER
     PASS -- "no: 'Wrong password'" --> SEE3
 
-    COVER -.->|"dismissed: Alt+Tab, minimize, Meta key, close, or no focus within 2 s"| DISMISS{"Did the latest look see the owner?"}
-    DISMISS -- "yes" --> UNCOVER
-    DISMISS -- "no" --> LOCKNOW
+    COVER -.->|"pushed away: Alt+Tab, minimize, Meta+D, close, or no focus within 2 s"| BACK["New cover at once, same countdown and tries left"]
+    BACK --> SEE3
 
     ANYOFF[["Any time: mode turned off"]] --> OFF(["Cover closes (if up), back to normal KDE auto-lock and the No auto-lock setting"])
     ANYLOCK[["Any time: screen locked another way (Meta+L, lid)"]] --> STOP["Look in progress stops, cover closes (if up)"]
@@ -166,8 +164,8 @@ piped; a reader thread sets a `threading.Event` the loop waits on.
 **Cover** (`presence-guard cover`, a new mode in `pg/ui.py` so Qt stays out of the daemon): the daemon starts it as a
 child process and kills it to uncover. It shows a frameless full-screen, stay-on-top window per screen and counts down
 from 30. When the app stops being the active app (`QGuiApplication.applicationStateChanged`), or if it does not become
-active within 2 s of opening (KDE focus-stealing prevention), it exits as "dismissed"; the daemon then closes it or
-locks based on the latest look (review D1). The daemon also owns the 30 s deadline, so no lock depends on the cover
+active within 2 s of opening (KDE focus-stealing prevention), it exits as "dismissed"; the daemon starts a new cover
+at once (KDE gives a new window focus) with the seconds left and the wrong-password tries left. The daemon also owns the 30 s deadline, so no lock depends on the cover
 process.
 
 **Cover look** (owner, 2026-12-06): not plain black. The windows are see-through with KDE's own blur behind them
@@ -176,8 +174,8 @@ about 90 % hidden. If KDE's blur isn't available (`KWindowEffects.isEffectAvaila
 is missing, or the platform isn't Wayland), the cover stays solid black: a see-through cover without blur would show the
 screen.
 
-**Getting past the cover** (owner, 2026-12-06): Alt+Tab, Meta+D and similar keys can't all be blocked. The owner chose
-to keep the rule above: getting past it locks at once unless the latest look saw the owner.
+**Getting past the cover** (owner, 2026-12-06, revised the same day): Alt+Tab, Meta+D and similar keys can't all be
+blocked, and the owner may press them too. The cover comes back instead of locking; only the 30 s deadline locks.
 
 **Testing the cover** (owner, 2026-12-06): `presence-guard cover` run by hand has no daemon behind it, so it can't
 look, close or lock. `presence-guard test-cover` asks the running service (SIGUSR1) to raise a real cover now, as if
@@ -212,7 +210,7 @@ Reuse `take_photos`, the attempt folder layout and the page code; only the folde
   light. That's why N is editable.
 - **The face detector only sees roughly frontal faces.** Someone reading over the owner's shoulder from a steep angle
   may count as "nobody". Accepted.
-- **KDE on Wayland may not give the cover focus.** Then the 2 s rule locks at once. Still only after a confirmed
+- **KDE on Wayland may not give the cover focus.** Then the cover is restarted every ~2 s until 0 s, which locks. Still only after a confirmed
   stranger, so it stays within "lock only for a stranger". Must be checked on the real desktop first.
 - Howdy face model changes (`sudo howdy add`) are picked up after a service restart, because of the cache.
 

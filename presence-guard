@@ -27,6 +27,7 @@ import os
 import pwd
 import queue
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -230,14 +231,25 @@ class Worker:
             threading.Thread(target=notify, args=(new, seen), daemon=True).start()
 
 
-def end(process):
-    if process:
-        process.terminate()
+def end(process, group=False):
+    """Terminate, then kill after 2 s. group: signal its whole process group (kde-inhibit leaves its child behind)."""
+    if not process:
+        return
+
+    def send(sig):
+        if not group:
+            process.terminate() if sig == signal.SIGTERM else process.kill()
+            return
         try:
-            process.wait(2)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            pass  # the whole group is already gone
+    send(signal.SIGTERM)
+    try:
+        process.wait(2)
+    except subprocess.TimeoutExpired:
+        send(signal.SIGKILL)
+        process.wait()
 
 
 class SecureGuard:
@@ -294,8 +306,10 @@ class SecureGuard:
             self.wait(5)
             return
         if not self.inhibitor or self.inhibitor.poll() is not None:
+            end(self.inhibitor, group=True)  # it died: don't leave its sleep behind
             # Blocks KDE's auto-lock and sleep; SimulateUserActivity would also reset swayidle's 45 s timer.
-            self.inhibitor = subprocess.Popen(["kde-inhibit", "--screenSaver", "--power", "sleep", "infinity"])
+            self.inhibitor = subprocess.Popen(["kde-inhibit", "--screenSaver", "--power", "sleep", "infinity"],
+                                              start_new_session=True)
         now = time.monotonic()
         if self.cover and self.cover.poll() is not None:  # dismissed: we never let a cover we closed get here
             self.act(store.secure_dismissed(self.state), s)
@@ -324,7 +338,7 @@ class SecureGuard:
 
     def reset(self):
         self.close_cover()
-        end(self.inhibitor)
+        end(self.inhibitor, group=True)
         self.inhibitor = None
         self.state = store.secure_state()
         self.due = 0

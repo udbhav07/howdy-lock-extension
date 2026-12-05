@@ -55,7 +55,7 @@ Full secure mode ON → screen stays on, camera checks every N s
 ├── Nobody there                       → nothing happens
 ├── Camera busy (another app)          → nothing happens
 └── Stranger, owner not there (2 looks in a row)
-    └── Black cover + 30 s countdown, 5 photos saved to Strangers
+    └── Blurred cover + 30 s countdown, 5 photos saved to Strangers
         ├── Owner seen, or Ctrl+Shift+I passes (face or cover password) → cover closes
         ├── Stranger leaves (nobody twice)     → cover closes
         ├── Stranger still there at 30 s       → screen locks
@@ -169,6 +169,25 @@ from 30. When the app stops being the active app (`QGuiApplication.applicationSt
 active within 2 s of opening (KDE focus-stealing prevention), it exits as "dismissed"; the daemon then closes it or
 locks based on the latest look (review D1). The daemon also owns the 30 s deadline, so no lock depends on the cover
 process.
+
+**Cover look** (owner, 2026-12-06): not plain black. The windows are see-through with KDE's own blur behind them
+(KWindowEffects.enableBlurBehind via libKF6WindowSystem, called with ctypes on the cover's QWindow) plus a dark tint,
+about 90 % hidden. If KDE's blur isn't available (`KWindowEffects.isEffectAvailable(BlurBehind)` is false, the library
+is missing, or the platform isn't Wayland), the cover stays solid black: a see-through cover without blur would show the
+screen.
+
+**Getting past the cover** (owner, 2026-12-06): Alt+Tab, Meta+D and similar keys can't all be blocked. The owner chose
+to keep the rule above: getting past it locks at once unless the latest look saw the owner.
+
+**Testing the cover** (owner, 2026-12-06): `presence-guard cover` run by hand has no daemon behind it, so it can't
+look, close or lock. `presence-guard test-cover` asks the running service (SIGUSR1) to raise a real cover now, as if
+a stranger had been confirmed, only while full secure mode is on and the screen is unlocked. In a test cover the
+regular looks don't decide (the owner is sitting there and would close it at once), and no Strangers photos are taken.
+Ctrl+Shift+I (face or cover password), getting past the cover, and the 30 s deadline all behave exactly as for a real
+stranger, so the deadline locks for real.
+
+**Camera** (owner, 2026-12-06): one camera setting for all photos (wrong passwords and strangers). Settings shows it
+as a general row, not under "Take photos on wrong password".
 
 **Stranger record** (review D3): when the cover appears, take the usual 5 RGB photos into a **separate** history,
 shown on its own **Strangers** page (not mixed into Wrong passwords), with its own "N strangers at your screen"

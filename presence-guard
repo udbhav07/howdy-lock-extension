@@ -273,6 +273,7 @@ class SecureGuard:
         self.wake = threading.Event()    # ends a wait early: poke, lock change
         self.stop = threading.Event()    # ends the look in progress: lock, Ctrl+Shift+I
         self.verify = threading.Event()  # Ctrl+Shift+I: make the next look a VERIFY_SECONDS one
+        self.password_ok = threading.Event()  # the cover got the right password: close it like an owner sighting
         self.state = store.secure_state()
         self.cover = None                # the `presence-guard cover` process while it's up
         self.record = None               # (photo thread, {"path": ...}) for the current stranger
@@ -326,6 +327,8 @@ class SecureGuard:
             if self.lock_pending:
                 self.wait(1)  # don't hammer D-Bus
             return
+        if self.uncover_on_password(s):
+            return
         now = time.monotonic()
         if not self.cover and now < self.due:
             self.wait(min(5, self.due - now))  # in steps, so settings stay current
@@ -333,6 +336,8 @@ class SecureGuard:
         seconds = VERIFY_SECONDS if self.verify.is_set() else LOOK_SECONDS
         self.verify.clear()
         seen = look(self.stop, seconds)
+        if self.uncover_on_password(s):  # before any lock decision, so a deadline lock can't win
+            return
         if seen is None:
             return  # stopped by a lock or Ctrl+Shift+I: the next round looks again
         if self.cover and self.cover.poll() is not None:  # dismissed (we never let a cover we closed get here)
@@ -342,6 +347,13 @@ class SecureGuard:
             self.act(store.secure_step(self.state, seen, time.monotonic()), s)
             if seen == "busy" and self.cover:
                 self.wait(0.5)  # "busy" returns at once: don't scan /proc back to back
+
+    def uncover_on_password(self, s):
+        if not self.password_ok.is_set():
+            return False
+        self.password_ok.clear()
+        self.act("uncover", s)
+        return True
 
     def act(self, action, s):
         if action == "cover":
@@ -378,11 +390,16 @@ class SecureGuard:
             if line.strip() == "verify" and cover is self.cover:
                 self.verify.set()
                 self.stop.set()
+            elif line.strip() == "owner" and cover is self.cover:
+                self.password_ok.set()
+                self.stop.set()
+                self.wake.set()
         cover.wait()  # an exit by itself lets the current look finish: that look decides (see round)
 
     def close_cover(self):
         cover, self.cover = self.cover, None
         self.verify.clear()
+        self.password_ok.clear()
         end(cover)
 
     def photograph(self, t, record):

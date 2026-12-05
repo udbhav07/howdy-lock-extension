@@ -12,7 +12,7 @@ While **Full secure mode** is on:
 |---|---|
 | Owner (alone or with others), typing or just looking | Nothing. Screen stays on and unlocked. |
 | Nobody | Nothing. Screen stays on and unlocked. |
-| Camera busy (another app holds it, e.g. a call) | Nothing. Never locks. |
+| Camera busy (another app holds **any** camera, e.g. a call) | Nothing. Never locks, no checks (review D2: kept as is). |
 | A stranger, owner absent (2 stranger looks in a row) | **Cover** at once, then lock (below). |
 
 **The screen must never lock because of this mode unless a stranger is there without the owner.** Meta+L still locks
@@ -23,8 +23,9 @@ back. Locking in 30 s."* with a live countdown. During the 30 s the camera check
 - owner seen → cover closes, no password needed;
 - nobody seen (stranger left) → cover closes;
 - still a stranger (or busy) at 0 s → lock;
-- the cover loses focus (Alt+Tab, minimize, Meta, desktop switch, click outside) → lock **immediately**. A cover is
-  an ordinary window, so dismissing it is the only way past it, and only a stranger has a cover in front of them.
+- the cover loses focus (Alt+Tab, minimize, Meta, desktop switch, click outside) → close it if the latest look (at
+  most ~3 s old) saw the owner, otherwise lock **immediately**. The owner may be there but looking away when the cover
+  comes up, so a dismissal alone must not lock them out (review D1).
 
 **When it checks:**
 - every *N* seconds, N editable in Settings: **default 10 s, min 10 s, max 120 s**;
@@ -78,11 +79,25 @@ from 30. When the app stops being the active app (`QGuiApplication.applicationSt
 active within 2 s of opening (KDE focus-stealing prevention), it calls `Lock()` and exits. The daemon locks at 0 s
 itself if the stranger is still there, so the lock doesn't depend on the cover process.
 
+**Stranger record** (review D3): when the cover appears, take the usual 5 RGB photos into a **separate** history,
+shown on its own **Strangers** page (not mixed into Wrong passwords), with its own "N strangers at your screen"
+notification at the next unlock. Same retention (keep_days) and privacy (owner-only files) as wrong-password attempts.
+Reuse `take_photos`, the attempt folder layout and the page code; only the folder and the labels differ.
+
 **Lock:** `screensaver("Lock")` (D-Bus `org.freedesktop.ScreenSaver.Lock`).
 
 **Docs:** README: a fourth item in the intro list, the Settings row, and a Limits line about the camera light.
 
+**From the engineering review (builder's fixes, no owner decision needed):**
+- `presence-guard idle` (the No auto-lock check) does nothing while full secure is on; otherwise two processes fight
+  over the IR camera.
+- A look in progress stops as soon as the screen locks, so Howdy's face unlock gets the camera.
+- The face model loads the first time the mode is on, not at daemon start (~100 MB kept out of memory when off).
+
 ## Constraints and risks
+- **Measured:** loading the face model takes ~4 s (imports 1.9 s + models 2.1 s), so it must be cached; the face
+  detector takes ~160 ms per 320 px frame, so a 3 s look keeps one core busy: ~30 % of a core at N = 10 s.
+- KWin focus-stealing prevention is at its default "Low" here, so the cover should get focus; still test first.
 - **The IR camera's light is on about 3 s of every N.** At 10 s that's ~30 % of the time: battery and a visible
   light. That's why N is editable.
 - **The face detector only sees roughly frontal faces.** Someone reading over the owner's shoulder from a steep angle

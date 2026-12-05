@@ -336,6 +336,8 @@ class SecureGuard:
             self.act(store.secure_dismissed(self.state), s)
         else:
             self.act(store.secure_step(self.state, seen, time.monotonic()), s)
+            if seen == "busy" and self.cover:
+                self.wait(0.5)  # "busy" returns at once: don't scan /proc back to back
 
     def act(self, action, s):
         if action == "cover":

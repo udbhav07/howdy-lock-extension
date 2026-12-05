@@ -17,6 +17,7 @@
 - Act only after **2 stranger looks in a row**; the second look starts immediately.
 - Cover countdown: **30 s**. Text: "The owner of this laptop is away. Please step back." plus "Locking in N s".
 - Extra trigger: input after **45 s** without input.
+- **Ctrl+Shift+I** on the cover: a **5 s** owner check (`VERIFY_SECONDS = 5`). Owner → uncover; otherwise the cover stays, countdown continues. Never a dismissal. Cover text while checking: "Checking… look at the camera"; after a failed check: "Not recognised" for 2 s.
 - Any camera busy → no checks, no lock (outside the cover). Busy during the cover counts as "still there".
 - `report_activity()` at least every **30 s** while the mode is on and the screen is unlocked.
 - Stranger records: same folder layout, `keep_days` retention and 0700 privacy as attempts, in their own folder and page.
@@ -28,7 +29,8 @@
 2. Stranger turns away for one look → one "nobody" must not close the cover; two in a row do (builder's call, Task 2 `test_cover_closes_after_two_nobody`).
 3. Meta+L or a Howdy unlock during a look → the look stops, no cover/lock actions while locked, state resets at unlock (Task 5 manual step + Task 2 `test_reset`).
 4. Hand-edited `settings.json` with `"secure_interval": "abc"` or `1` or `45` or `9999` → 10 / 5 / 60 / 120 (Task 2 `test_secure_interval_clamps`).
-5. Service restarted mid-capture of a stranger → the partial is recovered into Strangers, never into Wrong passwords (Task 3 `test_recover_partials_keeps_kind`).
+5. A stranger presses Ctrl+Shift+I over and over → the cover stays and the screen still locks at 30 s, at most one 5 s look late (Task 5 live check).
+6. Service restarted mid-capture of a stranger → the partial is recovered into Strangers, never into Wrong passwords (Task 3 `test_recover_partials_keeps_kind`).
 
 ---
 
@@ -43,14 +45,16 @@ Built first because KDE Wayland focus behaviour decides whether the design holds
 **Interfaces:**
 - Produces: `ui.cover_main() -> int`. Exit codes: `0` = terminated by the daemon (SIGTERM), `3` = dismissed (app lost activation, a cover was closed, or not active within 2 s of showing).
 - Produces: constants in `pg/ui.py`: `COVER_SECONDS = 30`, `COVER_FOCUS_GRACE_MS = 2000`.
+- Produces: on Ctrl+Shift+I the cover writes the line `verify` to stdout (flushed) and stays open.
 
 - [ ] **Step 1: Implement `CoverWindow(QWidget)` and `cover_main()`**
-  One frameless `Qt.WindowStaysOnTopHint` window per `QGuiApplication.screens()`, placed with `setScreen()` + `showFullScreen()`, black background, centred text from Global Constraints, a 1 s `QTimer` counting down from `COVER_SECONDS` (display only; the daemon owns the real deadline, so stop at 0 and keep showing "Locking…"). `closeEvent` → exit 3. Connect `QGuiApplication.applicationStateChanged`: once it has been `Qt.ApplicationActive`, any other state → exit 3. A single-shot `COVER_FOCUS_GRACE_MS` timer → exit 3 if it never became active. Install `signal.signal(SIGTERM, ...)` → `app.exit(0)` (with a 200 ms no-op `QTimer` so Python sees the signal).
+  One frameless `Qt.WindowStaysOnTopHint` window per `QGuiApplication.screens()`, placed with `setScreen()` + `showFullScreen()`, black background, centred text from Global Constraints, a 1 s `QTimer` counting down from `COVER_SECONDS` (display only; the daemon owns the real deadline, so stop at 0 and keep showing "Locking…"). `closeEvent` → exit 3. Connect `QGuiApplication.applicationStateChanged`: once it has been `Qt.ApplicationActive`, any other state → exit 3. A single-shot `COVER_FOCUS_GRACE_MS` timer → exit 3 if it never became active. `QShortcut(QKeySequence("Ctrl+Shift+I"))` on each window → print `verify`, flush, show "Checking… look at the camera"; if still open 6 s later show "Not recognised" for 2 s, then the countdown text again. Install `signal.signal(SIGTERM, ...)` → `app.exit(0)` (with a 200 ms no-op `QTimer` so Python sees the signal).
 
 - [ ] **Step 2: Manual check on the real desktop (tell the owner first: it covers the screen)**
   Run: `./presence-guard cover; echo "exit=$?"` and, in another shell, test each:
   - Leave it: countdown reaches 0 and shows "Locking…"; then `pkill -TERM -f "presence-guard cover"` → `exit=0`.
   - Alt+Tab → `exit=3` within a second.
+  - Ctrl+Shift+I → `verify` printed, the window stays, "Checking…" then "Not recognised" (no daemon running).
   - Meta key (launcher) → `exit=3`.
   - Start it from the service context: `systemd-run --user --collect --pipe ./presence-guard cover; echo $?` → it must get focus (does not exit 3 within 2 s while untouched).
   Expected: all four as stated. If the service-context launch never becomes active, stop and report to the owner before Task 5 (the 2 s rule would then lock on every cover).
@@ -217,7 +221,7 @@ def test_recover_partials_keeps_kind(self):
 
 **Interfaces:**
 - Produces: `face_models() -> tuple` loading Howdy config, encodings, detector, predictor, encoder once per process (module-level cache). Model changes after `sudo howdy add` need a service restart (noted in the design).
-- Produces: `look(stop: threading.Event | None = None) -> str | None`: unchanged results; returns `None` as soon as `stop` is set (checked before each frame read). `camera_in_use()` check stays first, so the models load only when the camera is free.
+- Produces: `look(stop: threading.Event | None = None, seconds: float = LOOK_SECONDS) -> str | None`: unchanged results; returns `None` as soon as `stop` is set (checked before each frame read). `camera_in_use()` check stays first, so the models load only when the camera is free.
 - Idle branch becomes: `if store.idle_should_look(s) and not screen_locked() and store.stop_autolock(look(), s): report_activity()`.
 
 - [ ] **Step 1: Make the change**
@@ -244,6 +248,7 @@ Behaviour (one daemon thread, plus the swayidle reader thread):
 - Call `report_activity()` whenever 30 s have passed since the last call (while on and unlocked).
 - `seen = look(stop)` where `stop` is set by `locked(True)`, by the cover process exiting, and by turning the mode off. `None` → skip to the next round (do not feed `secure_step`).
 - Act on `secure_step`: `"confirm"` → next look at once; `"cover"` → start `[ME, "cover"]` (`Popen`), start stranger photos in a thread (below), then look back to back; `"wait"` → look again at once; `"uncover"` → terminate cover (`SIGTERM`, `wait(2)`); `"lock"` → `screensaver("Lock")`, terminate cover, set `locked: True` in the stranger record's meta; `"stay"` → wait `secure_interval(s)` s on an `Event` that `poke()` sets.
+- Start the cover with `stdout=PIPE`; a reader thread, on each `verify` line, sets a `verify` flag and the current look's `stop`. The next look is `look(stop, seconds=VERIFY_SECONDS)` (`VERIFY_SECONDS = 5` in `presence-guard`), started at once, and its result goes through `secure_step` like any other (owner → `"uncover"`; stranger/busy past the deadline → `"lock"`).
 - Cover exits on its own (return code 3, or any code not caused by our terminate) → apply `secure_dismissed(state)` immediately (lock or uncover).
 - Stranger photos: if `settings()["camera"]` is set, `take_photos(camera, new_attempt(t, "strangers"))` then `finish_attempt` with the stranger meta from Task 3; otherwise finish with `photos: 0, error: "no camera chosen"`. Exceptions go to the journal (`traceback.print_exc()`), never stop the loop.
 - On start, `store.recover_partials(kind="strangers")`.
@@ -256,6 +261,8 @@ Behaviour (one daemon thread, plus the swayidle reader thread):
   - Have another person sit in front alone: cover within ~10 s + 6 s; a Strangers folder appears in `~/.local/share/presence-guard/strangers/`; after 30 s the screen locks and its meta has `"locked": true`.
   - Repeat; owner returns within 30 s → cover closes without a password.
   - Repeat; stranger presses Alt+Tab → immediate lock.
+  - Repeat; owner comes back and presses Ctrl+Shift+I → cover closes within ~5 s.
+  - Repeat; stranger keeps pressing Ctrl+Shift+I → cover stays, screen locks by ~35 s.
   - Meta+L during a look → face unlock works first try.
   - Turn the mode off while covered → cover closes within 5 s.
 - [ ] **Step 4: Commit** `git commit -m "Add the full secure mode loop"`

@@ -21,6 +21,11 @@ when the owner chooses to.
 **Cover:** a full-screen window on every monitor, hiding everything: *"The owner of this laptop is away. Please step
 back. Locking in 30 s."* with a live countdown. During the 30 s the camera checks back to back:
 - owner seen → cover closes, no password needed;
+- **Ctrl+Shift+I** on the cover = "I'm the owner, check me": the current look is dropped and a **5 s** look starts at
+  once; the cover shows "Checking… look at the camera". Owner → cover closes. Not the owner → "Not recognised", the
+  cover stays and the countdown carries on (owner's request). It is not a dismissal, so it never locks by itself.
+  Pressing it again and again can't hold the lock off: the 30 s deadline is checked after each look, so it's at most
+  one 5 s look late. No hint on the cover (builder's call: the owner knows the keys; a stranger can't pass anyway);
 - nobody seen (stranger left) → cover closes;
 - still a stranger (or busy) at 0 s → lock;
 - the cover loses focus (Alt+Tab, minimize, Meta, desktop switch, click outside) → close it if the latest look (at

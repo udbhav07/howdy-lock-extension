@@ -541,7 +541,7 @@ class Cover:
         (active if active in self.windows else self.windows[0]).field.setFocus()
 
     def submit(self, text):
-        if self.owner or not self.tries:
+        if self.owner or not self.tries or not text:  # a stray Enter isn't a try
             return
         if store.check_password(self.password, text):
             self.owner = True
@@ -556,7 +556,9 @@ class Cover:
         for window in self.windows:
             window.field.clear()
             window.field.setVisible(self.tries > 0)
-        if not self.checking:  # a running face check keeps its "Checking" text
+        if self.checking:  # the face check is still running: say so, it shows its own result
+            self.message = "Wrong password\nStill checking… look at the camera"
+        else:
             self.message = "Wrong password"
             self.message_timer.start()
         self.render()

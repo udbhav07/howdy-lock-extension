@@ -46,8 +46,6 @@ presence-guard ui      # open the app
 
 ## Limits
 
-- Only USB (UVC) cameras work. Intel IPU6/IPU7 built-in cameras may not.
-- An empty password counts as a wrong one.
 - If `pam_faillock` locks the account, later attempts aren't photographed.
 - While any app holds a camera open, auto-lock is skipped. Meta+L still locks.
 - Full secure mode turns the IR camera on for 3 s every check (about 30 % of the time at 10 s, 60 % at 5 s), and checks pause while any camera is in use.

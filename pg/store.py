@@ -270,7 +270,7 @@ def secure_state():
 
 
 def secure_dismissed(state):
-    """The cover was dismissed by hand: fine if the owner was the last one seen, otherwise lock."""
+    """The cover was dismissed by hand; `last` is the look that finished after that: uncover only for the owner."""
     return "uncover" if state["last"] == "owner" else "lock"
 
 

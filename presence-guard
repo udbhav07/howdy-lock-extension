@@ -267,7 +267,7 @@ class SecureGuard:
     def __init__(self):
         self.is_locked = False
         self.wake = threading.Event()    # ends a wait early: poke, lock change
-        self.stop = threading.Event()    # ends the look in progress: lock, Ctrl+Shift+I, cover exited
+        self.stop = threading.Event()    # ends the look in progress: lock, Ctrl+Shift+I
         self.verify = threading.Event()  # Ctrl+Shift+I: make the next look a VERIFY_SECONDS one
         self.state = store.secure_state()
         self.cover = None                # the `presence-guard cover` process while it's up
@@ -317,16 +317,18 @@ class SecureGuard:
             self.inhibitor = subprocess.Popen(["kde-inhibit", "--screenSaver", "--power", "sleep", "infinity"],
                                               start_new_session=True)
         now = time.monotonic()
-        if self.cover and self.cover.poll() is not None:  # dismissed: we never let a cover we closed get here
-            self.act(store.secure_dismissed(self.state), s)
-            return
         if not self.cover and now < self.due:
             self.wait(min(5, self.due - now))  # in steps, so settings stay current
             return
         seconds = VERIFY_SECONDS if self.verify.is_set() else LOOK_SECONDS
         self.verify.clear()
         seen = look(self.stop, seconds)
-        if seen is not None:
+        if seen is None:
+            return  # stopped by a lock or Ctrl+Shift+I: the next round looks again
+        if self.cover and self.cover.poll() is not None:  # dismissed (we never let a cover we closed get here)
+            self.state["last"] = seen  # this look, finished after the dismissal, decides
+            self.act(store.secure_dismissed(self.state), s)
+        else:
             self.act(store.secure_step(self.state, seen, time.monotonic()), s)
 
     def act(self, action, s):
@@ -361,9 +363,7 @@ class SecureGuard:
             if line.strip() == "verify" and cover is self.cover:
                 self.verify.set()
                 self.stop.set()
-        cover.wait()
-        if cover is self.cover:  # it exited by itself: handle that now, not after the current look
-            self.stop.set()
+        cover.wait()  # an exit by itself lets the current look finish: that look decides (see round)
 
     def close_cover(self):
         cover, self.cover = self.cover, None

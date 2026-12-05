@@ -256,9 +256,13 @@ class StoreTest(unittest.TestCase):
             self.assertEqual(store.secure_step(state, last, T0 + 3 + 29), "wait")
             self.assertEqual(store.secure_step(state, last, T0 + 3 + 30), "lock")
 
-    def test_dismissed_with_owner_last_uncovers(self):
-        state, _ = self.run_looks(["stranger", "stranger", "owner"])
-        self.assertEqual(store.secure_dismissed(state), "uncover")
+    def test_dismissing_look_decides(self):
+        # The daemon's sequence: cover up, the cover is dismissed, the look in progress finishes and is set as last.
+        for seen, want in (("owner", "uncover"), ("stranger", "lock"), ("nobody", "lock"), ("busy", "lock")):
+            state, out = self.run_looks(["stranger", "stranger"])
+            self.assertEqual(out[-1], "cover")
+            state["last"] = seen
+            self.assertEqual(store.secure_dismissed(state), want, seen)
 
     def test_dismissed_without_owner_locks(self):
         for last in ("stranger", "nobody", "busy"):

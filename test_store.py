@@ -283,6 +283,22 @@ class StoreTest(unittest.TestCase):
             state, _ = self.run_looks(["stranger", "stranger", last])
             self.assertEqual(store.secure_dismissed(state), "lock", last)
 
+    def test_expired_after_cover_seconds(self):
+        state = store.secure_state()
+        self.assertFalse(store.secure_expired(state, T0))  # no cover
+        state["cover_since"] = T0
+        self.assertFalse(store.secure_expired(state, T0 + store.COVER_SECONDS - 1))
+        self.assertTrue(store.secure_expired(state, T0 + store.COVER_SECONDS))
+
+    def test_test_cover_look(self):
+        state = store.secure_state()
+        state["cover_since"] = T0
+        self.assertEqual(store.secure_test_step(state, "owner", T0 + 40), "uncover")
+        for seen in ("stranger", "nobody", "busy"):  # nobody never uncovers a test cover
+            self.assertEqual(store.secure_test_step(state, seen, T0 + 5), "wait", seen)
+            self.assertEqual(state["last"], seen)
+            self.assertEqual(store.secure_test_step(state, seen, T0 + 30), "lock", seen)
+
     def test_reset(self):
         state, _ = self.run_looks(["stranger", "stranger"])
         self.assertEqual(store.secure_step(state, "owner", T0 + 10), "uncover")

@@ -13,6 +13,7 @@ and photograph whoever types a wrong password on the lock screen.
   presence-guard sddm-watch OWNER   (root, from presence-guard-sddm@OWNER.service) photograph wrong
                         passwords on the SDDM login screen into OWNER's attempts
   presence-guard ui     open the app (--strangers: the strangers page; --since=NAME: only attempts newer than NAME, as the unlock notification does)
+  presence-guard test-cover  ask the running service to raise a real cover now (full secure mode on, screen unlocked)
   presence-guard cover  (started by the daemon) full-screen cover on every monitor; exit 0 when
                         terminated, 3 when dismissed
 
@@ -273,6 +274,8 @@ class SecureGuard:
         self.wake = threading.Event()    # ends a wait early: poke, lock change
         self.stop = threading.Event()    # ends the look in progress: lock, Ctrl+Shift+I
         self.verify = threading.Event()  # Ctrl+Shift+I: make the next look a VERIFY_SECONDS one
+        self.test = threading.Event()    # SIGUSR1 (presence-guard test-cover): raise a test cover
+        self.testing = False             # the cover up is a test: only Ctrl+Shift+I looks, no photos
         self.password_ok = threading.Event()  # the cover got the right password: close it like an owner sighting
         self.state = store.secure_state()
         self.cover = None                # the `presence-guard cover` process while it's up
@@ -329,6 +332,12 @@ class SecureGuard:
             return
         if self.uncover_on_password(s):
             return
+        if self.test.is_set():
+            self.test.clear()
+            if not self.cover:
+                self.open_test_cover()
+        if self.testing:
+            return self.test_round(s)
         now = time.monotonic()
         if not self.cover and now < self.due:
             self.wait(min(5, self.due - now))  # in steps, so settings stay current
@@ -347,6 +356,28 @@ class SecureGuard:
             self.act(store.secure_step(self.state, seen, time.monotonic()), s)
             if seen == "busy" and self.cover:
                 self.wait(0.5)  # "busy" returns at once: don't scan /proc back to back
+
+    def open_test_cover(self):
+        self.state = {**store.secure_state(), "cover_since": time.monotonic()}  # a stranger just confirmed; no look yet
+        self.testing = True
+        self.open_cover(photos=False)
+
+    def test_round(self, s):
+        """A test cover: no regular looks (the owner would close it at once); the deadline still locks for real."""
+        if store.secure_expired(self.state, time.monotonic()):
+            return self.act("lock", s)
+        if self.cover.poll() is not None:  # got past the cover: the latest verify look (or none) decides
+            return self.act(store.secure_dismissed(self.state), s)
+        if not self.verify.is_set():
+            return self.wait(0.5)  # short steps: the deadline and Ctrl+Shift+I stay prompt
+        self.verify.clear()
+        seen = look(self.stop, VERIFY_SECONDS)
+        if self.uncover_on_password(s) or seen is None:
+            return
+        if self.cover.poll() is not None:  # dismissed during the look: this look decides
+            self.state["last"] = seen
+            return self.act(store.secure_dismissed(self.state), s)
+        self.act(store.secure_test_step(self.state, seen, time.monotonic()), s)
 
     def uncover_on_password(self, s):
         if not self.password_ok.is_set():
@@ -378,10 +409,11 @@ class SecureGuard:
         self.state = store.secure_state()
         self.due = 0
 
-    def open_cover(self):
-        record = {}
-        self.record = (threading.Thread(target=self.photograph, args=(time.time(), record), daemon=True), record)
-        self.record[0].start()
+    def open_cover(self, photos=True):
+        if photos:
+            record = {}
+            self.record = (threading.Thread(target=self.photograph, args=(time.time(), record), daemon=True), record)
+            self.record[0].start()
         self.cover = subprocess.Popen([ME, "cover"], stdout=subprocess.PIPE, text=True)
         threading.Thread(target=self.read_cover, args=(self.cover,), daemon=True).start()
 
@@ -398,6 +430,7 @@ class SecureGuard:
 
     def close_cover(self):
         cover, self.cover = self.cover, None
+        self.testing = False
         self.verify.clear()
         self.password_ok.clear()
         end(cover)
@@ -472,6 +505,8 @@ def watch():
     guard = SecureGuard()
     guard.locked(screen_locked())
     guard.start()
+    # Handlers run in the main thread: only set events.
+    signal.signal(signal.SIGUSR1, lambda *_: (guard.test.set(), guard.wake.set()))
     # A second swayidle: input after 45 s idle triggers a full-secure look at once.
     resumed = subprocess.Popen(["swayidle", "timeout", "45", "true", "resume", "echo resume"],
                                stdout=subprocess.PIPE, text=True)
@@ -543,10 +578,19 @@ if __name__ == "__main__":
     if mode == ["cover"]:
         from pg import ui
         sys.exit(ui.cover_main())
+    if mode == ["test-cover"]:
+        if not store.settings().get("full_secure"):
+            sys.exit("Turn on Full secure mode in Settings first.")
+        run = subprocess.run(["systemctl", "--user", "kill", "--kill-whom=main", "-s", "USR1", "presence-guard"])
+        print("Asked the service for a test cover." if run.returncode == 0 else "Could not reach the service.")
+        sys.exit(run.returncode)
     if mode == ["idle"]:
         # Idle time keeps counting on the lock screen; there's no auto-lock left to stop, so don't touch the camera.
         s = store.settings()
         if store.idle_should_look(s) and not screen_locked() and store.stop_autolock(look(), s):
             report_activity()
-    else:
+    elif mode == []:
         watch()
+    else:
+        print(__doc__, file=sys.stderr)  # an unknown argument must never start a second daemon
+        sys.exit(2)

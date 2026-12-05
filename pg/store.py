@@ -296,6 +296,18 @@ def secure_dismissed(state):
     return "uncover" if state["last"] == "owner" else "lock"
 
 
+def secure_expired(state, now):
+    """Has the cover been up for COVER_SECONDS?"""
+    return state["cover_since"] is not None and now - state["cover_since"] >= COVER_SECONDS
+
+
+def secure_test_step(state, seen, now):
+    """A Ctrl+Shift+I look on a test cover: owner uncovers, else the deadline decides. Returns uncover, lock or wait."""
+    action = "uncover" if seen == "owner" else "lock" if secure_expired(state, now) else "wait"
+    state["last"] = seen
+    return action
+
+
 def secure_step(state, seen, now):
     """One full-secure look (seen: owner/stranger/nobody/busy); mutates `state`, returns the action.
 
@@ -319,7 +331,7 @@ def secure_step(state, seen, now):
         action = "uncover" if state["nobodies"] >= 2 else "wait"
     else:
         state["nobodies"] = 0
-        action = "lock" if now - state["cover_since"] >= COVER_SECONDS else "wait"
+        action = "lock" if secure_expired(state, now) else "wait"
     if action in ("uncover", "lock"):
         state.update(secure_state())
     state["last"] = seen

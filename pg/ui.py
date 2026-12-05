@@ -149,7 +149,8 @@ class AttemptsPage(QWidget):
         for attempt in shown:
             self.list.addWidget(AttemptCard(attempt, self.delete, self.noun))
         if not shown:
-            photos_off = self.kind == "attempts" and not store.photos_enabled(store.settings())
+            s = store.settings()
+            photos_off = not (store.photos_enabled(s) if self.kind == "attempts" else s["camera"])
             empty = QLabel(self.empty_text + ("\nPhotos are off: pick a camera on the Settings page." if photos_off else ""))
             empty.setAlignment(Qt.AlignCenter)
             empty.setEnabled(False)
@@ -208,6 +209,8 @@ class SettingsPage(QWidget):
             password_row.addWidget(widget)
 
         form = QFormLayout()
+        form.addRow("Camera for photos", self.camera)  # one camera for wrong passwords and strangers
+        form.addRow("", self.camera_note)
         form.addRow(self.full_secure)
         form.addRow("Check every", self.secure_every)
         form.addRow("", self.secure_note)
@@ -215,8 +218,6 @@ class SettingsPage(QWidget):
         form.addRow(self.no_autolock)
         form.addRow("Stay unlocked", self.autolock_for)
         form.addRow(self.enabled)
-        form.addRow("Camera", self.camera)
-        form.addRow("", self.camera_note)
         form.addRow("Delete records older than", self.keep)
         layout = QVBoxLayout(self)
         layout.addWidget(heading("Settings"))

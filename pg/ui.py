@@ -45,13 +45,14 @@ class Switch(QCheckBox):
         pal = self.palette()
         y = (self.height() - self.H) // 2
         on = self.isChecked()
-        track = pal.highlight().color() if on else pal.mid().color()
+        # Active colours even when disabled: Breeze dark makes the disabled highlight the same as the background.
+        track = pal.color(QPalette.Active, QPalette.Highlight) if on else QColor(128, 128, 128)
         if not self.isEnabled():
-            track.setAlpha(90)
+            track.setAlpha(170)
         p.setPen(Qt.NoPen)
         p.setBrush(track)
         p.drawRoundedRect(0, y, self.W, self.H, self.H / 2, self.H / 2)
-        p.setBrush(pal.base().color() if self.isEnabled() else pal.window().color())
+        p.setBrush(QColor(255, 255, 255, 255 if self.isEnabled() else 200))
         p.drawEllipse(self.W - self.H + 3 if on else 3, y + 3, self.H - 6, self.H - 6)
         p.setPen(pal.color(QPalette.Disabled if not self.isEnabled() else QPalette.Active, QPalette.WindowText))
         p.drawText(self.rect().adjusted(self.W + 8, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, self.text())
@@ -332,6 +333,7 @@ class StatusPage(QWidget):
         super().__init__()
         self.rows = {}
         form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)  # Breeze keeps labels at their hint: long values were clipped
         for key in ("Service", "Login-screen watcher", "KDE auto-lock", "IR camera (Howdy)", "RGB camera",
                     "Wrong-password photos", "Full secure mode", "Last capture problem"):
             self.rows[key] = QLabel()

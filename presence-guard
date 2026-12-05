@@ -12,7 +12,7 @@ and photograph whoever types a wrong password on the lock screen.
   presence-guard photo  test the chosen camera: take the photos into the test folder (never an attempt)
   presence-guard sddm-watch OWNER   (root, from presence-guard-sddm@OWNER.service) photograph wrong
                         passwords on the SDDM login screen into OWNER's attempts
-  presence-guard ui     open the app (--since=NAME: only attempts newer than NAME, as the unlock notification does)
+  presence-guard ui     open the app (--strangers: the strangers page; --since=NAME: only attempts newer than NAME, as the unlock notification does)
   presence-guard cover  (started by the daemon) full-screen black cover on every monitor; exit 0 when
                         terminated, 3 when dismissed
 
@@ -229,6 +229,12 @@ class Worker:
         if new:
             store.mark_seen(new[0]["name"])
             threading.Thread(target=notify, args=(new, seen), daemon=True).start()
+        if self.source == "lock":
+            seen = store.last_seen("strangers")
+            new = [a for a in store.attempts("strangers") if store.is_new(a["name"], seen)]
+            if new:
+                store.mark_seen(new[0]["name"], "strangers")
+                threading.Thread(target=notify, args=(new, seen, "strangers"), daemon=True).start()
 
 
 def end(process, group=False):
@@ -386,14 +392,15 @@ class SecureGuard:
             store.write_meta(record["path"], meta)
 
 
-def notify(new, since):
-    """Notification with the newest photo; clicking it opens the app on just these attempts."""
+def notify(new, since, kind="attempts"):
+    """Notification with the newest photo; clicking it opens the app on just these attempts (or strangers)."""
     newest = new[0]
     icon = newest["photos"][0] if newest["photos"] else "camera-photo"
-    title = f"{len(new)} wrong-password attempt{'s' if len(new) > 1 else ''}"
+    s = "s" if len(new) > 1 else ""
+    title = f"{len(new)} wrong-password attempt{s}" if kind == "attempts" else f"{len(new)} stranger{s} at your screen"
     when = time.strftime("%a %d %b, %H:%M", time.localtime(newest["time"]))
     body = f"While you were away · latest {when}"
-    if all(a["meta"].get("probably_you") for a in new):
+    if kind == "attempts" and all(a["meta"].get("probably_you") for a in new):
         body += " · probably you"
     clicked = subprocess.run(["notify-send", "-a", "Presence Guard", "-i", icon, "-A", "default=Open", title, body],
                              capture_output=True, text=True).stdout.strip()
@@ -401,7 +408,7 @@ def notify(new, since):
         # Its own unit, so restarting presence-guard doesn't close the window.
         subprocess.run(["systemd-run", "--user", "--collect", "--quiet",
                         "-E", "WAYLAND_DISPLAY", "-E", "DISPLAY", "-E", "XDG_RUNTIME_DIR",
-                        ME, "ui", f"--since={since or ''}"])
+                        ME, "ui", *(["--strangers"] if kind == "strangers" else []), f"--since={since or ''}"])
 
 
 def watch_journal(args, needle, worker):
@@ -492,7 +499,7 @@ if __name__ == "__main__":
     if mode[:1] == ["ui"]:
         from pg import ui
         since = next((a.split("=", 1)[1] for a in mode[1:] if a.startswith("--since=")), None)
-        sys.exit(ui.main(since))
+        sys.exit(ui.main(since, "strangers" if "--strangers" in mode[1:] else "attempts"))
     if mode == ["cover"]:
         from pg import ui
         sys.exit(ui.cover_main())

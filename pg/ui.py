@@ -305,11 +305,13 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(body)
         self.resize(900, 600)
 
-    def open_with(self, since):
-        """Show the window again for a later launch, with that launch's --since."""
-        page = self.pages.widget(PAGES.index(AttemptsPage))
+    def open_with(self, since, kind="attempts"):
+        """Show the window again for a later launch, with that launch's page and --since."""
+        # Falls back to attempts while no page has this kind (the Strangers page arrives later).
+        cls = next((c for c in PAGES if getattr(c, "kind", None) == kind), AttemptsPage)
+        page = self.pages.widget(PAGES.index(cls))
         page.since = since
-        self.menu.setCurrentRow(PAGES.index(AttemptsPage))
+        self.menu.setCurrentRow(PAGES.index(cls))
         page.refresh()
         self.showNormal()
         self.raise_()
@@ -326,20 +328,20 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
 
 
-def main(since=None):
+def main(since=None, page="attempts"):
     app = QApplication(sys.argv[:1])
     app.setApplicationName("Presence Guard")
     app.setDesktopFileName("presence-guard")
-    # Already open: hand it our --since (JSON keeps None apart from "") and exit.
+    # Already open: hand it our page and --since (JSON keeps None apart from "") and exit.
     other = QLocalSocket()
     other.connectToServer(SOCKET)
     if other.waitForConnected(1000):
-        other.write(json.dumps(since).encode() + b"\n")
+        other.write(json.dumps([page, since]).encode() + b"\n")
         other.waitForBytesWritten(1000)
         other.disconnectFromServer()
         return 0
     store.prune()
-    window = MainWindow(since)
+    window = MainWindow(since if page == "attempts" else None)
     server = QLocalServer(window)
     server.setSocketOptions(QLocalServer.UserAccessOption)
     QLocalServer.removeServer(SOCKET)  # a socket file left by a crashed instance would block listen()
@@ -352,11 +354,13 @@ def main(since=None):
         def read():
             if conn.canReadLine():
                 try:
-                    since = json.loads(bytes(conn.readLine()).decode())
+                    msg = json.loads(bytes(conn.readLine()).decode())
                 except ValueError:
-                    since = 0
-                if since is None or isinstance(since, str):  # anything else is not from us: ignore it
-                    window.open_with(since)
+                    msg = None
+                # anything else is not from us: ignore it
+                if isinstance(msg, list) and len(msg) == 2 and msg[0] in ("attempts", "strangers") \
+                        and (msg[1] is None or isinstance(msg[1], str)):
+                    window.open_with(msg[1], msg[0])
                 conn.disconnectFromServer()
 
         conn.readyRead.connect(read)
@@ -365,6 +369,8 @@ def main(since=None):
 
     server.newConnection.connect(receive)
     window.show()
+    if page != "attempts":
+        window.open_with(since, page)
     return app.exec()
 
 

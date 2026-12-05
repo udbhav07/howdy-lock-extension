@@ -19,7 +19,7 @@
 - Extra trigger: input after **45 s** without input.
 - **Ctrl+Shift+I** on the cover: a **5 s** owner check (`VERIFY_SECONDS = 5`). Owner → uncover; otherwise the cover stays, countdown continues. Never a dismissal. Cover text while checking: "Checking… look at the camera"; after a failed check: "Not recognised" for 2 s.
 - Any camera busy → no checks, no lock (outside the cover). Busy during the cover counts as "still there".
-- `report_activity()` at least every **30 s** while the mode is on and the screen is unlocked.
+- Hold `kde-inhibit --screenSaver --power sleep infinity` while the mode is on and the screen is unlocked (see spec step 2).
 - Stranger records: same folder layout, `keep_days` retention and 0700 privacy as attempts, in their own folder and page.
 - Commit messages: short and plain, no attribution lines.
 

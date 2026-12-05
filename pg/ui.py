@@ -10,7 +10,7 @@ from PySide6.QtCore import QEvent, QFileSystemWatcher, QProcess, QSize, Qt, QTim
 from PySide6.QtGui import QDesktopServices, QImageReader, QKeySequence, QPixmap, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
-                               QListWidget, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSpinBox,
+                               QLineEdit, QListWidget, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSpinBox,
                                QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from pg import store, system
@@ -198,11 +198,18 @@ class SettingsPage(QWidget):
             self.secure_every.addItem(SECURE_LABELS[seconds], seconds)
         self.secure_note = QLabel("Full secure mode keeps the screen on")
         self.secure_note.setEnabled(False)
+        self.password = QLineEdit(echoMode=QLineEdit.Password)
+        self.password_set = QPushButton("Set")
+        self.password_clear = QPushButton("Clear")
+        password_row = QHBoxLayout()
+        for widget in (self.password, self.password_set, self.password_clear):
+            password_row.addWidget(widget)
 
         form = QFormLayout()
         form.addRow(self.full_secure)
         form.addRow("Check every", self.secure_every)
         form.addRow("", self.secure_note)
+        form.addRow("Cover password", password_row)
         form.addRow(self.no_autolock)
         form.addRow("Stay unlocked", self.autolock_for)
         form.addRow(self.enabled)
@@ -222,8 +229,20 @@ class SettingsPage(QWidget):
         self.autolock_for.currentIndexChanged.connect(
             lambda: store.save_settings({"no_autolock_for": self.autolock_for.currentData()}))
         self.full_secure.toggled.connect(self.full_secure_changed)
+        self.password_set.clicked.connect(self.set_password)
+        self.password_clear.clicked.connect(self.clear_password)
         self.secure_every.currentIndexChanged.connect(
             lambda: store.save_settings({"secure_interval": self.secure_every.currentData()}))
+
+    def set_password(self):
+        if self.password.text():
+            store.save_settings({"cover_password": store.password_record(self.password.text())})
+            self.password.clear()
+            self.refresh()
+
+    def clear_password(self):
+        store.save_settings({"cover_password": None})
+        self.refresh()
 
     def no_autolock_changed(self, on):
         store.save_settings({"no_autolock": on})
@@ -242,7 +261,7 @@ class SettingsPage(QWidget):
     def refresh(self):
         s = store.settings()
         widgets = (self.enabled, self.camera, self.keep, self.no_autolock, self.autolock_for, self.full_secure,
-                   self.secure_every)
+                   self.secure_every, self.password, self.password_set, self.password_clear)
         for widget in widgets:
             widget.blockSignals(True)
         self.camera.clear()
@@ -260,6 +279,7 @@ class SettingsPage(QWidget):
         self.full_secure.setChecked(bool(s["full_secure"]))
         self.secure_every.setCurrentIndex(self.secure_every.findData(store.secure_interval(s)))
         self.apply_secure(bool(s["full_secure"]))
+        self.password.setPlaceholderText("Password set" if s["cover_password"] else "No password set")
         for widget in widgets:
             widget.blockSignals(False)
 
@@ -429,7 +449,13 @@ class CoverWindow(QWidget):
         font = self.label.font()
         font.setPointSize(28)
         self.label.setFont(font)
-        QVBoxLayout(self).addWidget(self.label)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.label)
+        self.field = QLineEdit(echoMode=QLineEdit.Password, alignment=Qt.AlignCenter, fixedWidth=360)
+        self.field.setStyleSheet("background: #333; color: white; font-size: 20px; padding: 6px;")
+        self.field.hide()
+        self.field.returnPressed.connect(lambda: cover.submit(self.field.text()))
+        layout.addWidget(self.field, alignment=Qt.AlignCenter)
         shortcut = QShortcut(QKeySequence("Ctrl+Shift+I"), self)
         shortcut.setAutoRepeat(False)
         shortcut.activated.connect(cover.verify)
@@ -455,6 +481,9 @@ class Cover:
         self.message_timer.setInterval(2000)
         self.message_timer.timeout.connect(self.clear_message)
         self.message = None  # a status that replaces the countdown text
+        self.password = store.settings()["cover_password"]  # read once, when the cover goes up
+        self.tries = 3  # wrong passwords left on this cover
+        self.owner = False  # the password was right: the daemon is closing us
         self.was_active = False
         self.terminating = False
         self.windows = [CoverWindow(self) for _ in app.screens()]
@@ -492,14 +521,45 @@ class Cover:
         self.app.exit(0)
 
     def verify(self):
-        if self.checking:
+        self.show_fields()
+        if self.owner:
             return
-        self.checking = True
-        self.message_timer.stop()  # a pending "Not recognised" clear must not wipe the new text
-        print("verify", flush=True)
-        self.message = "Checking\u2026 look at the camera"
+        if not self.checking:
+            self.checking = True
+            self.message_timer.stop()  # a pending "Not recognised" clear must not wipe the new text
+            print("verify", flush=True)
+            self.check_timer.start()
+        self.message = "Checking\u2026 look at the camera" + (", or type your password" if self.tries and self.password else "")
         self.render()
-        self.check_timer.start()
+
+    def show_fields(self):
+        if not (self.password and self.tries and not self.owner):
+            return
+        for window in self.windows:
+            window.field.show()
+        active = QApplication.activeWindow()
+        (active if active in self.windows else self.windows[0]).field.setFocus()
+
+    def submit(self, text):
+        if self.owner or not self.tries:
+            return
+        if store.check_password(self.password, text):
+            self.owner = True
+            print("owner", flush=True)
+            self.check_timer.stop()
+            self.message_timer.stop()
+            self.message = "Welcome back"
+            for window in self.windows:
+                window.field.setEnabled(False)
+            return self.render()
+        self.tries -= 1
+        for window in self.windows:
+            window.field.clear()
+            window.field.setVisible(self.tries > 0)
+        if not self.checking:  # a running face check keeps its "Checking" text
+            self.message = "Wrong password"
+            self.message_timer.start()
+        self.render()
 
     def not_recognised(self):
         self.checking = False

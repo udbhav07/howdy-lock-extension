@@ -445,7 +445,15 @@ class Cover:
     def __init__(self, app):
         self.app = app
         self.remaining = store.COVER_SECONDS
-        self.checking = False  # a verify is running (until "Not recognised" has been shown)
+        self.checking = False  # a verify is running (until "Not recognised" is shown)
+        self.check_timer = QTimer(app)
+        self.check_timer.setSingleShot(True)
+        self.check_timer.setInterval(6000)
+        self.check_timer.timeout.connect(self.not_recognised)
+        self.message_timer = QTimer(app)
+        self.message_timer.setSingleShot(True)
+        self.message_timer.setInterval(2000)
+        self.message_timer.timeout.connect(self.clear_message)
         self.message = None  # a status that replaces the countdown text
         self.was_active = False
         self.terminating = False
@@ -487,19 +495,20 @@ class Cover:
         if self.checking:
             return
         self.checking = True
+        self.message_timer.stop()  # a pending "Not recognised" clear must not wipe the new text
         print("verify", flush=True)
         self.message = "Checking\u2026 look at the camera"
         self.render()
-        QTimer.singleShot(6000, self.not_recognised)
+        self.check_timer.start()
 
     def not_recognised(self):
+        self.checking = False
         self.message = "Not recognised"
         self.render()
-        QTimer.singleShot(2000, self.clear_message)
+        self.message_timer.start()
 
     def clear_message(self):
         self.message = None
-        self.checking = False
         self.render()
 
 

@@ -32,6 +32,53 @@ back. Locking in 30 s."* with a live countdown. During the 30 s the camera check
   most ~3 s old) saw the owner, otherwise lock **immediately**. The owner may be there but looking away when the cover
   comes up, so a dismissal alone must not lock them out (review D1).
 
+## Every case, as a flow
+
+Solid arrows are the camera loop; dotted arrows are things that can happen while the cover is up. "Look" = the IR
+camera for 3 s. "busy" = any camera already in use by another app.
+
+```mermaid
+flowchart TD
+    ON(["Full secure mode turned on"]) --> LCK{"Screen locked?"}
+    LCK -- "yes" --> PAUSE["Paused: no looks, camera left free for Howdy face unlock"]
+    LCK -- "no" --> WAIT["Waiting: screen stays on and unlocked, KDE auto-lock and sleep held off (activity every 30 s)"]
+    PAUSE -- "owner unlocks: counters reset, notification if strangers were recorded" --> WAIT
+
+    WAIT -- "every N s (5 s, 10 s, 30 s, 1 min, 1 min 30 s, 2 min) or input after 45 s idle" --> LOOK1["Look"]
+    LOOK1 --> SEE1{"What did it see?"}
+    SEE1 -- "owner (alone or with others)" --> WAIT
+    SEE1 -- "nobody" --> WAIT
+    SEE1 -- "busy" --> WAIT
+    SEE1 -- "stranger, owner not seen" --> LOOK2["Look again at once"]
+    LOOK2 --> SEE2{"Stranger again?"}
+    SEE2 -- "no (owner, nobody or busy)" --> WAIT
+    SEE2 -- "yes" --> COVER["Cover every screen: 'The owner of this laptop is away. Please step back.' 30 s countdown, 5 photos saved to Strangers"]
+
+    COVER --> LOOK3["Look, back to back"]
+    LOOK3 --> SEE3{"What did it see?"}
+    SEE3 -- "owner" --> UNCOVER["Close the cover, no password"]
+    SEE3 -- "nobody, 1st in a row" --> LOOK3
+    SEE3 -- "nobody, 2nd in a row (stranger left)" --> UNCOVER
+    SEE3 -- "stranger or busy" --> TIME{"30 s passed?"}
+    TIME -- "no" --> LOOK3
+    TIME -- "yes" --> LOCKNOW["Lock the screen, Strangers record tagged Locked"]
+    UNCOVER --> WAIT
+    LOCKNOW --> PAUSE
+
+    COVER -.->|"Ctrl+Shift+I"| VERIFY["Drop the current look, look for 5 s, cover shows 'Checking… look at the camera'"]
+    VERIFY --> SEE4{"Owner?"}
+    SEE4 -- "yes" --> UNCOVER
+    SEE4 -- "no: 'Not recognised' for 2 s" --> SEE3
+
+    COVER -.->|"dismissed: Alt+Tab, minimize, Meta key, close, or no focus within 2 s"| DISMISS{"Did the latest look see the owner?"}
+    DISMISS -- "yes" --> UNCOVER
+    DISMISS -- "no" --> LOCKNOW
+
+    ANYOFF[["Any time: mode turned off"]] --> OFF(["Cover closes (if up), back to normal KDE auto-lock and the No auto-lock setting"])
+    ANYLOCK[["Any time: screen locked another way (Meta+L, lid)"]] --> STOP["Look in progress stops, cover closes (if up)"]
+    STOP --> PAUSE
+```
+
 **When it checks:**
 - every *N* seconds, N picked from a dropdown in Settings: **5 s, 10 s, 30 s, 1 min, 1 min 30 s, 2 min; default
   10 s** (owner's change after review);

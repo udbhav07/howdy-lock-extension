@@ -274,6 +274,7 @@ class SecureGuard:
         self.record = None               # (photo thread, {"path": ...}) for the current stranger
         self.due = 0                     # monotonic time of the next look when no cover is up
         self.inhibitor = None            # kde-inhibit, held while the mode is on and the screen unlocked
+        self.lock_pending = False        # a Lock call failed: keep the cover up and try again
 
     def start(self):
         try:
@@ -316,6 +317,11 @@ class SecureGuard:
             # Blocks KDE's auto-lock and sleep; SimulateUserActivity would also reset swayidle's 45 s timer.
             self.inhibitor = subprocess.Popen(["kde-inhibit", "--screenSaver", "--power", "sleep", "infinity"],
                                               start_new_session=True)
+        if self.lock_pending:
+            self.act("lock", s)
+            if self.lock_pending:
+                self.wait(1)  # don't hammer D-Bus
+            return
         now = time.monotonic()
         if not self.cover and now < self.due:
             self.wait(min(5, self.due - now))  # in steps, so settings stay current
@@ -338,7 +344,9 @@ class SecureGuard:
             self.close_cover()
             self.state = store.secure_state()
         elif action == "lock":
-            screensaver("Lock")
+            self.lock_pending = not screensaver("Lock")  # empty stdout: the D-Bus call failed
+            if self.lock_pending:
+                return
             self.close_cover()
             self.state = store.secure_state()
             self.tag_locked()
@@ -348,6 +356,7 @@ class SecureGuard:
         self.close_cover()
         end(self.inhibitor, group=True)
         self.inhibitor = None
+        self.lock_pending = False
         self.state = store.secure_state()
         self.due = 0
 
